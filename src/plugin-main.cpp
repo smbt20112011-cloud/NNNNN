@@ -23,9 +23,7 @@ MODULE_EXPORT const char *obs_module_description(void)
  return "Custom OBS SRT Caller receiver and dock control panel";
 }
 
-static const char *SRT_SOURCE_ID = "nnnnn_srt_caller_source";
 static const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
-
 static QDockWidget *g_dock = nullptr;
 
 static obs_source_t *ensure_srt_source_exists(void)
@@ -38,7 +36,7 @@ static obs_source_t *ensure_srt_source_exists(void)
  obs_data_set_bool(settings, "is_local_file", false);
  obs_data_set_bool(settings, "looping", false);
  obs_data_set_bool(settings, "clear_on_media_end", false);
- obs_data_set_bool(settings, "reconnect_delay_sec", 3);
+ obs_data_set_int(settings, "reconnect_delay_sec", 3);
  obs_data_set_string(settings, "input_format", "mpegts");
 
  obs_source_t *created = obs_source_create("ffmpeg_source", SRT_SOURCE_NAME, settings, nullptr);
