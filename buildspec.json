@@ -3,9 +3,14 @@
   "displayName": "NNNNN SRT Caller",
   "version": "0.1.0",
   "author": "NNNNN",
-  "authorEmail": "admin@example.com",
+  "email": "admin@example.com",
   "website": "https://github.com",
   "pluginId": "com.nnnnn.srt.caller",
   "description": "Custom OBS SRT Caller receiver and dock control panel",
-  "uuid": "550e8400-e29b-41d4-a716-446655440000"
+  "uuid": "550e8400-e29b-41d4-a716-446655440000",
+  "platformConfig": {
+    "windows": {
+      "architecture": "x64"
+    }
+  }
 }
