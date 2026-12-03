@@ -1,59 +1,33 @@
-# OBS Plugin Template
+# NNNNN SRT Caller for OBS Studio
 
-## Introduction
+NNNNN adds a dock to OBS Studio for receiving an MPEG-TS stream over SRT. It uses OBS Studio's built-in FFmpeg media source and configures it as an SRT **Caller**.
 
-The plugin template is meant to be used as a starting point for OBS Studio plugin development. It includes:
+## How to use
 
-* Boilerplate plugin source code
-* A CMake project file
-* GitHub Actions workflows and repository actions
+1. Install the plugin and restart OBS Studio.
+2. Open **Docks → NNNNN SRT Caller**.
+3. Enter the remote SRT listener address, for example `srt://192.0.2.10:9000`.
+4. Set the desired latency in milliseconds (20–8000 ms).
+5. Click **Start Caller**. The plugin configures the URL with `mode=caller`, converts latency to microseconds for FFmpeg, creates the OBS media source, and adds it to the current scene.
+6. Use **Stop** to stop the input, **Reconnect** to restart it, or **Add to Scene** to add the source to the selected scene.
 
-## Supported Build Environments
+The sending side must be configured as an SRT **Listener** and send an MPEG-TS stream. Existing query parameters such as `streamid` are retained; the plugin controls the `mode` and `latency` parameters.
 
-| Platform  | Tool   |
-|-----------|--------|
-| Windows   | Visual Studio 17 2022 |
-| macOS     | XCode 16.0 |
-| Windows, macOS  | CMake 3.30.5 |
-| Ubuntu 24.04 | CMake 3.28.3 |
-| Ubuntu 24.04 | `ninja-build` |
-| Ubuntu 24.04 | `pkg-config`
-| Ubuntu 24.04 | `build-essential` |
+The source is named **NNNNN SRT Caller Feed** in OBS. The dock reports that it is connecting; the actual connection state and incoming video should be verified in OBS.
 
-## Quick Start
+## Build
 
-An absolute bare-bones [Quick Start Guide](https://github.com/obsproject/obs-plugintemplate/wiki/Quick-Start-Guide) is available in the wiki.
+The project uses CMake and the OBS Studio plugin build dependencies. GitHub Actions supports:
 
-## Documentation
+- Windows x64
+- macOS Universal (arm64 and x86_64)
+- Ubuntu 24.04 x86_64
 
-All documentation can be found in the [Plugin Template Wiki](https://github.com/obsproject/obs-plugintemplate/wiki).
+To start a build manually, open **Actions → Dispatch → Run workflow**, choose **build**, and run it on the `master` branch. Successful runs publish build artifacts that can be downloaded from the workflow run.
 
-Suggested reading to get up and running:
+## Requirements and notes
 
-* [Getting started](https://github.com/obsproject/obs-plugintemplate/wiki/Getting-Started)
-* [Build system requirements](https://github.com/obsproject/obs-plugintemplate/wiki/Build-System-Requirements)
-* [Build system options](https://github.com/obsproject/obs-plugintemplate/wiki/CMake-Build-System-Options)
-
-## GitHub Actions & CI
-
-Default GitHub Actions workflows are available for the following repository actions:
-
-* `push`: Run for commits or tags pushed to `master` or `main` branches.
-* `pr-pull`: Run when a Pull Request has been pushed or synchronized.
-* `dispatch`: Run when triggered by the workflow dispatch in GitHub's user interface.
-* `build-project`: Builds the actual project and is triggered by other workflows.
-* `check-format`: Checks CMake and plugin source code formatting and is triggered by other workflows.
-
-The workflows make use of GitHub repository actions (contained in `.github/actions`) and build scripts (contained in `.github/scripts`) which are not needed for local development, but might need to be adjusted if additional/different steps are required to build the plugin.
-
-### Retrieving build artifacts
-
-Successful builds on GitHub Actions will produce build artifacts that can be downloaded for testing. These artifacts are commonly simple archives and will not contain package installers or installation programs.
-
-### Building a Release
-
-To create a release, an appropriately named tag needs to be pushed to the `main`/`master` branch using semantic versioning (e.g., `12.3.4`, `23.4.5-beta2`). A draft release will be created on the associated repository with generated installer packages or installation programs attached as release artifacts.
-
-## Signing and Notarizing on macOS
-
-Basic concepts of codesigning and notarization on macOS are explained in the correspodning [Wiki article](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS) which has a specific section for the [GitHub Actions setup](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS#setting-up-code-signing-for-github-actions).
+- OBS Studio with the built-in FFmpeg media source available.
+- The OBS/FFmpeg build must include SRT protocol support.
+- The sender must be reachable over the network; allow the configured UDP port through firewalls.
+- This plugin configures an existing OBS media source. It does not bundle a separate SRT implementation or transcoder.
