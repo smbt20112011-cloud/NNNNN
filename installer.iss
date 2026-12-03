@@ -27,11 +27,3 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "release\installer-payload\NNNNN\bin\64bit\NNNNN.dll"; DestDir: "{app}\obs-plugins\64bit"; Flags: ignoreversion
 Source: "release\installer-payload\NNNNN\data\locale\en-US.ini"; DestDir: "{app}\data\obs-plugins\NNNNN\locale"; Flags: ignoreversion
-
-[Code]
-function InitializeSetup(): Boolean;
-begin
-  Result := True;
-  if not FileExists(ExpandConstant('{app}\bin\64bit\obs64.exe')) then
-    MsgBox('OBS Studio was not found in the selected folder. Choose your OBS Studio installation folder to continue.', mbInformation, MB_OK);
-end;
