@@ -1,14 +1,18 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+
 #include <QDockWidget>
-#include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QSpinBox>
-#include <QPushButton>
 #include <QMainWindow>
+#include <QPushButton>
+#include <QSpinBox>
 #include <QString>
+#include <QUrl>
+#include <QUrlQuery>
+#include <QVBoxLayout>
+#include <QWidget>
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("NNNNN", "en-US")
@@ -20,17 +24,17 @@ MODULE_EXPORT const char *obs_module_name(void)
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
- return "Custom OBS SRT Caller receiver and dock control panel";
+ return "Receive SRT streams in Caller mode and add them to the current OBS scene";
 }
 
-static const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
+static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
 static QDockWidget *g_dock = nullptr;
 
 static obs_source_t *ensure_srt_source_exists(void)
 {
- obs_source_t *existing = obs_get_source_by_name(SRT_SOURCE_NAME);
- if (existing)
-  return existing;
+ obs_source_t *source = obs_get_source_by_name(SRT_SOURCE_NAME);
+ if (source)
+  return source;
 
  obs_data_t *settings = obs_data_create();
  obs_data_set_bool(settings, "is_local_file", false);
@@ -39,34 +43,75 @@ static obs_source_t *ensure_srt_source_exists(void)
  obs_data_set_int(settings, "reconnect_delay_sec", 3);
  obs_data_set_string(settings, "input_format", "mpegts");
 
- obs_source_t *created = obs_source_create("ffmpeg_source", SRT_SOURCE_NAME, settings, nullptr);
+ source = obs_source_create("ffmpeg_source", SRT_SOURCE_NAME, settings, nullptr);
  obs_data_release(settings);
- return created;
+ return source;
 }
 
-static void apply_srt_caller_settings(const QString &url, int latencyMs)
+static bool build_caller_url(const QString &input, int latencyMs, QString &result)
+{
+ const QString trimmed = input.trimmed();
+ const QUrl url(trimmed);
+
+ if (!url.isValid() || url.scheme().compare(QStringLiteral("srt"), Qt::CaseInsensitive) != 0 ||
+     url.host().isEmpty() || url.port(-1) < 1 || url.port(-1) > 65535) {
+  return false;
+ }
+
+ QUrlQuery query(url);
+ query.removeAllQueryItems(QStringLiteral("mode"));
+ query.removeAllQueryItems(QStringLiteral("latency"));
+ query.addQueryItem(QStringLiteral("mode"), QStringLiteral("caller"));
+ query.addQueryItem(QStringLiteral("latency"), QString::number(latencyMs * 1000));
+
+ QUrl callerUrl = url;
+ callerUrl.setQuery(query);
+ result = callerUrl.toString(QUrl::FullyEncoded);
+ return true;
+}
+
+static bool add_source_to_current_scene(void)
 {
  obs_source_t *source = ensure_srt_source_exists();
  if (!source)
-  return;
+  return false;
 
- QString cleanUrl = url.trimmed();
- if (!cleanUrl.isEmpty() && !cleanUrl.contains("mode=", Qt::CaseInsensitive)) {
-  QString sep = cleanUrl.contains('?') ? "&" : "?";
-  cleanUrl += sep + "mode=caller";
+ bool added = false;
+ obs_source_t *currentSceneSource = obs_frontend_get_current_scene();
+ if (currentSceneSource) {
+  obs_scene_t *scene = obs_scene_from_source(currentSceneSource);
+  if (scene) {
+   if (obs_scene_find_source(scene, SRT_SOURCE_NAME)) {
+    added = true;
+   } else {
+    added = obs_scene_add(scene, source) != nullptr;
+   }
+  }
+  obs_source_release(currentSceneSource);
  }
- if (!cleanUrl.isEmpty() && !cleanUrl.contains("latency=", Qt::CaseInsensitive)) {
-  QString sep = cleanUrl.contains('?') ? "&" : "?";
-  cleanUrl += sep + QString("latency=%1").arg(latencyMs * 1000);
- }
+
+ obs_source_release(source);
+ return added;
+}
+
+static bool apply_srt_caller_settings(const QString &url, int latencyMs)
+{
+ QString callerUrl;
+ if (!build_caller_url(url, latencyMs, callerUrl))
+  return false;
+
+ obs_source_t *source = ensure_srt_source_exists();
+ if (!source)
+  return false;
 
  obs_data_t *settings = obs_source_get_settings(source);
  obs_data_set_bool(settings, "is_local_file", false);
  obs_data_set_string(settings, "input_format", "mpegts");
- obs_data_set_string(settings, "input", cleanUrl.toUtf8().constData());
+ obs_data_set_string(settings, "input", callerUrl.toUtf8().constData());
  obs_source_update(source, settings);
  obs_data_release(settings);
  obs_source_release(source);
+ return true;
 }
 
 static void stop_srt_source(void)
@@ -82,92 +127,101 @@ static void stop_srt_source(void)
  obs_source_release(source);
 }
 
-static void add_source_to_current_scene(void)
-{
- obs_source_t *source = ensure_srt_source_exists();
- if (!source)
-  return;
-
- obs_source_t *current_scene_source = obs_frontend_get_current_scene();
- if (current_scene_source) {
-  obs_scene_t *scene = obs_scene_from_source(current_scene_source);
-  if (scene && !obs_scene_find_source(scene, SRT_SOURCE_NAME)) {
-   obs_scene_add(scene, source);
-  }
-  obs_source_release(current_scene_source);
- }
- obs_source_release(source);
-}
-
 static void build_custom_dock(void)
 {
- QMainWindow *main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
- if (!main_window)
+ auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+ if (!mainWindow)
   return;
 
- g_dock = new QDockWidget(QStringLiteral("NNNNN SRT Caller"), main_window);
+ g_dock = new QDockWidget(QStringLiteral("NNNNN SRT Caller"), mainWindow);
  g_dock->setObjectName(QStringLiteral("NNNNNSRTCallerDock"));
  g_dock->setAllowedAreas(Qt::AllDockWidgetAreas);
 
- QWidget *container = new QWidget(g_dock);
- QVBoxLayout *mainLayout = new QVBoxLayout(container);
+ auto *container = new QWidget(g_dock);
+ auto *mainLayout = new QVBoxLayout(container);
 
- QLabel *modeLabel = new QLabel(QStringLiteral("Mode: Caller (Default)"), container);
- QLineEdit *urlInput = new QLineEdit(container);
- urlInput->setPlaceholderText(QStringLiteral("srt://IP:PORT"));
+ auto *modeLabel = new QLabel(QStringLiteral("Connection mode: SRT Caller"), container);
+ auto *urlInput = new QLineEdit(container);
+ urlInput->setPlaceholderText(QStringLiteral("srt://receiver.example.com:9000"));
 
- QHBoxLayout *latLayout = new QHBoxLayout();
- QLabel *latLabel = new QLabel(QStringLiteral("Latency (ms):"), container);
- QSpinBox *latSpin = new QSpinBox(container);
+ auto *latLayout = new QHBoxLayout();
+ auto *latLabel = new QLabel(QStringLiteral("Latency (ms):"), container);
+ auto *latSpin = new QSpinBox(container);
  latSpin->setRange(20, 8000);
  latSpin->setValue(200);
  latLayout->addWidget(latLabel);
  latLayout->addWidget(latSpin);
 
- QLabel *statusLabel = new QLabel(QStringLiteral("Status: Ready"), container);
+ auto *statusLabel = new QLabel(QStringLiteral("Status: Ready"), container);
 
- QHBoxLayout *btnRow1 = new QHBoxLayout();
- QPushButton *startBtn = new QPushButton(QStringLiteral("Start Caller"), container);
- QPushButton *stopBtn = new QPushButton(QStringLiteral("Stop"), container);
- btnRow1->addWidget(startBtn);
- btnRow1->addWidget(stopBtn);
+ auto *startButton = new QPushButton(QStringLiteral("Start Caller"), container);
+ auto *stopButton = new QPushButton(QStringLiteral("Stop"), container);
+ auto *reconnectButton = new QPushButton(QStringLiteral("Reconnect"), container);
+ auto *sceneButton = new QPushButton(QStringLiteral("Add to Scene"), container);
 
- QHBoxLayout *btnRow2 = new QHBoxLayout();
- QPushButton *reconnectBtn = new QPushButton(QStringLiteral("Reconnect"), container);
- QPushButton *sceneBtn = new QPushButton(QStringLiteral("Add to Scene"), container);
- btnRow2->addWidget(reconnectBtn);
- btnRow2->addWidget(sceneBtn);
+ auto *firstButtonRow = new QHBoxLayout();
+ firstButtonRow->addWidget(startButton);
+ firstButtonRow->addWidget(stopButton);
+
+ auto *secondButtonRow = new QHBoxLayout();
+ secondButtonRow->addWidget(reconnectButton);
+ secondButtonRow->addWidget(sceneButton);
 
  mainLayout->addWidget(modeLabel);
  mainLayout->addWidget(urlInput);
  mainLayout->addLayout(latLayout);
- mainLayout->addLayout(btnRow1);
- mainLayout->addLayout(btnRow2);
+ mainLayout->addLayout(firstButtonRow);
+ mainLayout->addLayout(secondButtonRow);
  mainLayout->addWidget(statusLabel);
  mainLayout->addStretch();
 
  container->setLayout(mainLayout);
  g_dock->setWidget(container);
 
- QObject::connect(startBtn, &QPushButton::clicked, [urlInput, latSpin, statusLabel]() {
-  apply_srt_caller_settings(urlInput->text(), latSpin->value());
-  statusLabel->setText(QStringLiteral("Status: Caller Active"));
+ QObject::connect(startButton, &QPushButton::clicked, [urlInput, latSpin, statusLabel]() {
+  QString callerUrl;
+  if (!build_caller_url(urlInput->text(), latSpin->value(), callerUrl)) {
+   statusLabel->setText(QStringLiteral("Error: Enter a valid srt://host:port URL"));
+   return;
+  }
+  if (!apply_srt_caller_settings(urlInput->text(), latSpin->value())) {
+   statusLabel->setText(QStringLiteral("Error: OBS could not create the SRT source"));
+   return;
+  }
+  if (!add_source_to_current_scene()) {
+   statusLabel->setText(QStringLiteral("Error: Select an active scene, then try again"));
+   return;
+  }
+  statusLabel->setText(QStringLiteral("Status: Connecting as SRT Caller..."));
  });
 
- QObject::connect(stopBtn, &QPushButton::clicked, [statusLabel]() {
+ QObject::connect(stopButton, &QPushButton::clicked, [statusLabel]() {
   stop_srt_source();
   statusLabel->setText(QStringLiteral("Status: Stopped"));
  });
 
- QObject::connect(reconnectBtn, &QPushButton::clicked, [urlInput, latSpin, statusLabel]() {
+ QObject::connect(reconnectButton, &QPushButton::clicked, [urlInput, latSpin, statusLabel]() {
+  QString callerUrl;
+  if (!build_caller_url(urlInput->text(), latSpin->value(), callerUrl)) {
+   statusLabel->setText(QStringLiteral("Error: Enter a valid srt://host:port URL"));
+   return;
+  }
   stop_srt_source();
-  apply_srt_caller_settings(urlInput->text(), latSpin->value());
-  statusLabel->setText(QStringLiteral("Status: Reconnecting..."));
+  if (!apply_srt_caller_settings(urlInput->text(), latSpin->value())) {
+   statusLabel->setText(QStringLiteral("Error: OBS could not create the SRT source"));
+   return;
+  }
+  if (!add_source_to_current_scene()) {
+   statusLabel->setText(QStringLiteral("Error: Select an active scene, then try again"));
+   return;
+  }
+  statusLabel->setText(QStringLiteral("Status: Reconnecting as SRT Caller..."));
  });
 
- QObject::connect(sceneBtn, &QPushButton::clicked, [statusLabel]() {
-  add_source_to_current_scene();
-  statusLabel->setText(QStringLiteral("Status: Added to Scene"));
+ QObject::connect(sceneButton, &QPushButton::clicked, [statusLabel]() {
+  statusLabel->setText(add_source_to_current_scene()
+    ? QStringLiteral("Status: SRT source added to the current scene")
+    : QStringLiteral("Error: Select an active scene, then try again"));
  });
 
  obs_frontend_add_dock_by_id("nnnnn_srt_caller_dock", "NNNNN SRT Caller", g_dock);
@@ -176,9 +230,8 @@ static void build_custom_dock(void)
 bool obs_module_load(void)
 {
  obs_frontend_add_event_callback([](enum obs_frontend_event event, void *) {
-  if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING && !g_dock) {
+  if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING && !g_dock)
    build_custom_dock();
-  }
  }, nullptr);
 
  return true;
