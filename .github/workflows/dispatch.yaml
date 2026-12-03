@@ -1,6 +1,9 @@
 name: Dispatch
-run-name: Dispatched Repository Actions - ${{ inputs.job }} ⌛️
+run-name: Dispatched Repository Actions - build ⌛️
 on:
+  push:
+    branches:
+      - master
   workflow_dispatch:
     inputs:
       job:
@@ -13,6 +16,6 @@ permissions:
   contents: write
 jobs:
   check-and-build:
-    if: inputs.job == 'build'
+    if: github.event_name == 'push' || inputs.job == 'build'
     uses: ./.github/workflows/build-project.yaml
     secrets: inherit
