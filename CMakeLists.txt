@@ -11,37 +11,33 @@ include(obs-plugintemplate)
 
 if(ENABLE_QT)
   find_package(Qt6 COMPONENTS Widgets REQUIRED)
-  set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES
-    AUTOMOC ON
-    AUTOUIC ON
-    AUTORCC ON
+  set_target_properties(
+    ${CMAKE_PROJECT_NAME}
+    PROPERTIES
+      AUTOMOC ON
+      AUTOUIC ON
+      AUTORCC ON
   )
 endif()
 
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-  src/plugin-main.c
-)
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c)
 
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
-  OBS::libobs
-)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 if(ENABLE_FRONTEND_API)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
-    OBS::obs-frontend-api
-  )
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
 endif()
 
 if(ENABLE_QT)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
-    Qt6::Widgets
-  )
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Widgets)
 endif()
 
-set_target_properties_passed(${CMAKE_PROJECT_NAME} PROPERTIES
-  FOLDER "plugins"
-  PREFIX ""
-  OUTPUT_NAME "${CMAKE_PROJECT_NAME}"
+set_target_properties_passed(
+  ${CMAKE_PROJECT_NAME}
+  PROPERTIES
+    FOLDER "plugins"
+    PREFIX ""
+    OUTPUT_NAME "${CMAKE_PROJECT_NAME}"
 )
 
 setup_plugin_target(${CMAKE_PROJECT_NAME})
