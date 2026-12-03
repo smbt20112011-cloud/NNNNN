@@ -129,9 +129,14 @@ static void stop_srt_source(void)
 
 static void build_custom_dock(void)
 {
- auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
- if (!mainWindow)
+ if (g_dock)
   return;
+
+ auto *mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+ if (!mainWindow) {
+  blog(LOG_WARNING, "[NNNNN] OBS main window is not ready; dock creation deferred.");
+  return;
+ }
 
  g_dock = new QDockWidget(QStringLiteral("NNNNN SRT Caller"), mainWindow);
  g_dock->setObjectName(QStringLiteral("NNNNNSRTCallerDock"));
@@ -153,7 +158,6 @@ static void build_custom_dock(void)
  latLayout->addWidget(latSpin);
 
  auto *statusLabel = new QLabel(QStringLiteral("Status: Ready"), container);
-
  auto *startButton = new QPushButton(QStringLiteral("Start Caller"), container);
  auto *stopButton = new QPushButton(QStringLiteral("Stop"), container);
  auto *reconnectButton = new QPushButton(QStringLiteral("Reconnect"), container);
@@ -225,10 +229,14 @@ static void build_custom_dock(void)
  });
 
  obs_frontend_add_dock_by_id("nnnnn_srt_caller_dock", "NNNNN SRT Caller", g_dock);
+ blog(LOG_INFO, "[NNNNN] SRT Caller dock registered successfully.");
 }
 
 bool obs_module_load(void)
 {
+ blog(LOG_INFO, "[NNNNN] Module loaded; registering SRT Caller dock.");
+ build_custom_dock();
+
  obs_frontend_add_event_callback([](enum obs_frontend_event event, void *) {
   if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING && !g_dock)
    build_custom_dock();
