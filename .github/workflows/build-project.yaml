@@ -290,8 +290,29 @@ jobs:
           config: ${{ needs.check-event.outputs.config }}
           package: ${{ fromJSON(needs.check-event.outputs.package) }}
 
+      - name: Build Windows Installer 🧰
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Product = Get-Content buildspec.json -Raw | ConvertFrom-Json
+          $PackageZip = "release/$($Product.name)-$($Product.version)-windows-x64.zip"
+          if (!(Test-Path $PackageZip)) { throw "Windows plugin package not found: $PackageZip" }
+
+          $Payload = "release/installer-payload"
+          if (Test-Path $Payload) { Remove-Item $Payload -Recurse -Force }
+          Expand-Archive -Path $PackageZip -DestinationPath $Payload -Force
+
+          choco install innosetup --no-progress -y
+          $ISCC = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $ISCC)) { throw "Inno Setup compiler not found: $ISCC" }
+
+          & $ISCC "/DMyAppVersion=$($Product.version)" "installer.iss"
+          if (!(Test-Path "release/NNNNN-Setup.exe")) { throw "Installer was not generated." }
+
       - name: Upload Artifacts 📡
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64-${{ needs.check-event.outputs.commitHash }}
-          path: ${{ github.workspace }}/release/${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64*.*
+          path: |
+            ${{ github.workspace }}/release/${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64*.*
+            ${{ github.workspace }}/release/NNNNN-Setup.exe
