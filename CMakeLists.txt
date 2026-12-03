@@ -7,9 +7,12 @@ project(NNNNN VERSION 0.1.0)
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI and docks" ON)
 option(ENABLE_QT "Use Qt for custom UI dock" ON)
 
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
+add_library(${CMAKE_PROJECT_NAME} MODULE src/plugin-main.cpp)
+
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 if(ENABLE_FRONTEND_API)
+  find_package(obs-frontend-api REQUIRED)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
 endif()
 
@@ -32,5 +35,3 @@ set_target_properties(
     PREFIX ""
     OUTPUT_NAME "${CMAKE_PROJECT_NAME}"
 )
-
-setup_plugin_target(${CMAKE_PROJECT_NAME})
