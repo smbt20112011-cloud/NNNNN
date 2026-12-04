@@ -13,6 +13,8 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <cstring>
+
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("NNNNN", "en-US")
 
@@ -23,10 +25,11 @@ MODULE_EXPORT const char *obs_module_name(void)
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
- return "Simple SRT receiver controls";
+ return "Custom SRT receiver source and controls";
 }
 
-static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
+static constexpr const char *SRT_SOURCE_ID = "nnnnn_srt_feed";
+static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Feed";
 static QWidget *g_dock = nullptr;
 
 struct ConnectionConfig {
@@ -35,6 +38,11 @@ struct ConnectionConfig {
  QString key;
  int latencyMs = 2850;
  bool valid = false;
+};
+
+struct SrtSourceData {
+ obs_source_t *parent = nullptr;
+ obs_source_t *decoder = nullptr;
 };
 
 static ConnectionConfig load_connection_config()
@@ -96,6 +104,157 @@ static bool build_caller_url(const ConnectionConfig &config, QString &result)
  return true;
 }
 
+static const char *srt_source_get_name(void *)
+{
+ return SRT_SOURCE_NAME;
+}
+
+static obs_properties_t *srt_source_get_properties(void *)
+{
+ // Connection details are intentionally private and are not exposed in OBS properties.
+ return obs_properties_create();
+}
+
+static void srt_source_apply_connection(SrtSourceData *data, bool active)
+{
+ if (!data || !data->decoder)
+  return;
+
+ QString callerUrl;
+ if (active) {
+  const ConnectionConfig config = load_connection_config();
+  if (!build_caller_url(config, callerUrl)) {
+   blog(LOG_ERROR, "[NNNNN] Cannot start custom SRT source: invalid connection config.");
+   active = false;
+  }
+ }
+
+ obs_data_t *settings = obs_source_get_settings(data->decoder);
+ obs_data_set_bool(settings, "is_local_file", false);
+ obs_data_set_string(settings, "input_format", "mpegts");
+ obs_data_set_int(settings, "reconnect_delay_sec", 3);
+ obs_data_set_string(settings, "input", active ? callerUrl.toUtf8().constData() : "");
+ obs_source_update(data->decoder, settings);
+ obs_data_release(settings);
+}
+
+static void *srt_source_create(obs_data_t *settings, obs_source_t *source)
+{
+ auto *data = new SrtSourceData;
+ data->parent = source;
+
+ obs_data_t *decoderSettings = obs_data_create();
+ obs_data_set_bool(decoderSettings, "is_local_file", false);
+ obs_data_set_bool(decoderSettings, "looping", false);
+ obs_data_set_bool(decoderSettings, "clear_on_media_end", false);
+ obs_data_set_int(decoderSettings, "reconnect_delay_sec", 3);
+ obs_data_set_string(decoderSettings, "input_format", "mpegts");
+
+ data->decoder = obs_source_create_private("ffmpeg_source", "NNNNN internal SRT decoder", decoderSettings);
+ obs_data_release(decoderSettings);
+
+ if (!data->decoder) {
+  blog(LOG_ERROR, "[NNNNN] Could not create internal FFmpeg decoder.");
+  delete data;
+  return nullptr;
+ }
+
+ obs_source_add_active_child(source, data->decoder);
+ srt_source_apply_connection(data, obs_data_get_bool(settings, "active"));
+ return data;
+}
+
+static void srt_source_destroy(void *opaque)
+{
+ auto *data = static_cast<SrtSourceData *>(opaque);
+ if (!data)
+  return;
+
+ if (data->parent && data->decoder)
+  obs_source_remove_active_child(data->parent, data->decoder);
+ if (data->decoder)
+  obs_source_release(data->decoder);
+ delete data;
+}
+
+static void srt_source_update(void *opaque, obs_data_t *settings)
+{
+ srt_source_apply_connection(static_cast<SrtSourceData *>(opaque), obs_data_get_bool(settings, "active"));
+}
+
+static void srt_source_video_render(void *opaque, gs_effect_t *)
+{
+ auto *data = static_cast<SrtSourceData *>(opaque);
+ if (data && data->decoder)
+  obs_source_video_render(data->decoder);
+}
+
+static uint32_t srt_source_get_width(void *opaque)
+{
+ auto *data = static_cast<SrtSourceData *>(opaque);
+ return data && data->decoder ? obs_source_get_width(data->decoder) : 0;
+}
+
+static uint32_t srt_source_get_height(void *opaque)
+{
+ auto *data = static_cast<SrtSourceData *>(opaque);
+ return data && data->decoder ? obs_source_get_height(data->decoder) : 0;
+}
+
+static bool srt_source_audio_render(void *opaque, uint64_t *tsOut,
+ struct obs_source_audio_mix *audioOutput, uint32_t mixers, size_t channels, size_t sampleRate)
+{
+ auto *data = static_cast<SrtSourceData *>(opaque);
+ if (!data || !data->decoder || obs_source_audio_pending(data->decoder))
+  return false;
+
+ obs_source_audio_render(data->decoder, mixers, channels, sampleRate, AUDIO_OUTPUT_FRAMES);
+
+ const uint64_t timestamp = obs_source_get_audio_timestamp(data->decoder);
+ if (!timestamp)
+  return false;
+
+ struct obs_source_audio_mix childAudio {};
+ obs_source_get_audio_mix(data->decoder, &childAudio);
+
+ for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++) {
+  if ((mixers & (1U << mix)) == 0)
+   continue;
+  for (size_t channel = 0; channel < channels; channel++) {
+   if (audioOutput->output[mix].data[channel] && childAudio.output[mix].data[channel]) {
+    std::memcpy(audioOutput->output[mix].data[channel],
+     childAudio.output[mix].data[channel], AUDIO_OUTPUT_FRAMES * sizeof(float));
+   }
+  }
+ }
+
+ *tsOut = timestamp;
+ return true;
+}
+
+static void srt_source_enum_active_sources(void *opaque, obs_source_enum_proc_t callback, void *param)
+{
+ auto *data = static_cast<SrtSourceData *>(opaque);
+ if (data && data->decoder)
+  callback(data->decoder, param);
+}
+
+static obs_source_info srt_source_info = {
+ .id = SRT_SOURCE_ID,
+ .type = OBS_SOURCE_TYPE_INPUT,
+ .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_COMPOSITE,
+ .get_name = srt_source_get_name,
+ .create = srt_source_create,
+ .destroy = srt_source_destroy,
+ .update = srt_source_update,
+ .get_properties = srt_source_get_properties,
+ .video_render = srt_source_video_render,
+ .get_width = srt_source_get_width,
+ .get_height = srt_source_get_height,
+ .audio_render = srt_source_audio_render,
+ .enum_active_sources = srt_source_enum_active_sources,
+};
+
 static obs_source_t *ensure_srt_source_exists(void)
 {
  obs_source_t *source = obs_get_source_by_name(SRT_SOURCE_NAME);
@@ -103,13 +262,8 @@ static obs_source_t *ensure_srt_source_exists(void)
   return source;
 
  obs_data_t *settings = obs_data_create();
- obs_data_set_bool(settings, "is_local_file", false);
- obs_data_set_bool(settings, "looping", false);
- obs_data_set_bool(settings, "clear_on_media_end", false);
- obs_data_set_int(settings, "reconnect_delay_sec", 3);
- obs_data_set_string(settings, "input_format", "mpegts");
-
- source = obs_source_create("ffmpeg_source", SRT_SOURCE_NAME, settings, nullptr);
+ obs_data_set_bool(settings, "active", false);
+ source = obs_source_create(SRT_SOURCE_ID, SRT_SOURCE_NAME, settings, nullptr);
  obs_data_release(settings);
  return source;
 }
@@ -136,39 +290,34 @@ static bool add_source_to_current_scene(void)
  return added;
 }
 
-static bool start_srt_source()
+static bool set_srt_source_active(bool active)
 {
- const ConnectionConfig config = load_connection_config();
- QString callerUrl;
- if (!build_caller_url(config, callerUrl))
-  return false;
-
  obs_source_t *source = ensure_srt_source_exists();
  if (!source)
   return false;
 
  obs_data_t *settings = obs_source_get_settings(source);
- obs_data_set_bool(settings, "is_local_file", false);
- obs_data_set_string(settings, "input_format", "mpegts");
- obs_data_set_string(settings, "input", callerUrl.toUtf8().constData());
+ obs_data_set_bool(settings, "active", active);
  obs_source_update(source, settings);
  obs_data_release(settings);
  obs_source_release(source);
+ return true;
+}
 
- return add_source_to_current_scene();
+static bool start_srt_source()
+{
+ if (!set_srt_source_active(true))
+  return false;
+ if (!add_source_to_current_scene()) {
+  set_srt_source_active(false);
+  return false;
+ }
+ return true;
 }
 
 static void stop_srt_source()
 {
- obs_source_t *source = obs_get_source_by_name(SRT_SOURCE_NAME);
- if (!source)
-  return;
-
- obs_data_t *settings = obs_source_get_settings(source);
- obs_data_set_string(settings, "input", "");
- obs_source_update(source, settings);
- obs_data_release(settings);
- obs_source_release(source);
+ set_srt_source_active(false);
 }
 
 static void build_custom_dock()
@@ -199,7 +348,7 @@ static void build_custom_dock()
 
  QObject::connect(startButton, &QPushButton::clicked, [statusLabel]() {
   if (!start_srt_source()) {
-   statusLabel->setText(QStringLiteral("تعذر بدء البث: تحقق من إعدادات الاتصال"));
+   statusLabel->setText(QStringLiteral("تعذر بدء المصدر"));
    return;
   }
   statusLabel->setText(QStringLiteral("الحالة: جارٍ الاتصال"));
@@ -216,7 +365,8 @@ static void build_custom_dock()
 
 bool obs_module_load(void)
 {
- blog(LOG_INFO, "[NNNNN] Module loaded; registering minimal SRT controls.");
+ obs_register_source(&srt_source_info);
+ blog(LOG_INFO, "[NNNNN] Registered private-settings SRT feed source.");
  build_custom_dock();
 
  obs_frontend_add_event_callback([](enum obs_frontend_event event, void *) {
