@@ -239,21 +239,7 @@ static void srt_source_enum_active_sources(void *opaque, obs_source_enum_proc_t 
   callback(data->decoder, param);
 }
 
-static obs_source_info srt_source_info = {
- .id = SRT_SOURCE_ID,
- .type = OBS_SOURCE_TYPE_INPUT,
- .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE,
- .get_name = srt_source_get_name,
- .create = srt_source_create,
- .destroy = srt_source_destroy,
- .update = srt_source_update,
- .get_properties = srt_source_get_properties,
- .video_render = srt_source_video_render,
- .get_width = srt_source_get_width,
- .get_height = srt_source_get_height,
- .audio_render = srt_source_audio_render,
- .enum_active_sources = srt_source_enum_active_sources,
-};
+static obs_source_info srt_source_info{};
 
 static obs_source_t *ensure_srt_source_exists(void)
 {
@@ -365,6 +351,19 @@ static void build_custom_dock()
 
 bool obs_module_load(void)
 {
+ srt_source_info.id = SRT_SOURCE_ID;
+ srt_source_info.type = OBS_SOURCE_TYPE_INPUT;
+ srt_source_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE;
+ srt_source_info.get_name = srt_source_get_name;
+ srt_source_info.create = srt_source_create;
+ srt_source_info.destroy = srt_source_destroy;
+ srt_source_info.update = srt_source_update;
+ srt_source_info.get_properties = srt_source_get_properties;
+ srt_source_info.video_render = srt_source_video_render;
+ srt_source_info.get_width = srt_source_get_width;
+ srt_source_info.get_height = srt_source_get_height;
+ srt_source_info.audio_render = srt_source_audio_render;
+ srt_source_info.enum_active_sources = srt_source_enum_active_sources;
  obs_register_source(&srt_source_info);
  blog(LOG_INFO, "[NNNNN] Registered private-settings SRT feed source.");
  build_custom_dock();
