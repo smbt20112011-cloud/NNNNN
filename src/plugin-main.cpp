@@ -1,7 +1,6 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 
-#include <QDockWidget>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -28,7 +27,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 }
 
 static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
-static QDockWidget *g_dock = nullptr;
+static QWidget *g_dock = nullptr;
 
 static obs_source_t *ensure_srt_source_exists(void)
 {
@@ -138,11 +137,10 @@ static void build_custom_dock(void)
   return;
  }
 
- g_dock = new QDockWidget(QStringLiteral("NNNNN SRT Caller"), mainWindow);
- g_dock->setObjectName(QStringLiteral("NNNNNSRTCallerDock"));
- g_dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+ g_dock = new QWidget(mainWindow);
+ g_dock->setObjectName(QStringLiteral("NNNNNSRTCallerWidget"));
 
- auto *container = new QWidget(g_dock);
+ auto *container = g_dock;
  auto *mainLayout = new QVBoxLayout(container);
 
  auto *modeLabel = new QLabel(QStringLiteral("Connection mode: SRT Caller"), container);
@@ -180,7 +178,6 @@ static void build_custom_dock(void)
  mainLayout->addStretch();
 
  container->setLayout(mainLayout);
- g_dock->setWidget(container);
 
  QObject::connect(startButton, &QPushButton::clicked, [urlInput, latSpin, statusLabel]() {
   QString callerUrl;
