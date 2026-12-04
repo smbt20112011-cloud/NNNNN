@@ -1,4 +1,6 @@
 {
-  "url": "srt://185.18.235.47:4000?streamid=uAQCiBfWVJzEi6nS1qCIDRcXvNBCbf",
+  "ip": "185.18.235.47",
+  "port": "4001",
+  "key": "uAQCiBfWVJzEi6nS1qCIDRcXvNBCbf",
   "latency_ms": 2850
 }
