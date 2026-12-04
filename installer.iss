@@ -27,3 +27,4 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 Source: "release\installer-payload\NNNNN\bin\64bit\NNNNN.dll"; DestDir: "{app}\obs-plugins\64bit"; Flags: ignoreversion
 Source: "release\installer-payload\NNNNN\data\locale\en-US.ini"; DestDir: "{app}\data\obs-plugins\NNNNN\locale"; Flags: ignoreversion
+Source: "release\\installer-payload\\NNNNN\\data\\config.json"; DestDir: "{app}\\data\\obs-plugins\\NNNNN"; Flags: ignoreversion
