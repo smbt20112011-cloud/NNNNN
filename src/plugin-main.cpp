@@ -30,8 +30,10 @@ static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
 static QWidget *g_dock = nullptr;
 
 struct ConnectionConfig {
- QString url;
- int latencyMs = 200;
+ QString ip;
+ QString port;
+ QString key;
+ int latencyMs = 2850;
  bool valid = false;
 };
 
@@ -59,18 +61,19 @@ static ConnectionConfig load_connection_config()
  }
 
  const QJsonObject object = document.object();
- config.url = object.value(QStringLiteral("url")).toString().trimmed();
- config.latencyMs = object.value(QStringLiteral("latency_ms")).toInt(200);
- if (config.latencyMs < 20 || config.latencyMs > 8000)
-  config.latencyMs = 200;
+ config.ip = object.value(QStringLiteral("ip")).toString().trimmed();
+ config.port = object.value(QStringLiteral("port")).toString().trimmed();
+ config.key = object.value(QStringLiteral("key")).toString().trimmed();
+ config.latencyMs = object.value(QStringLiteral("latency_ms")).toInt(2850);
 
- const QUrl url(config.url);
- config.valid = url.isValid() &&
-  url.scheme().compare(QStringLiteral("srt"), Qt::CaseInsensitive) == 0 &&
-  !url.host().isEmpty() && url.port(-1) >= 1 && url.port(-1) <= 65535;
+ bool portOk = false;
+ const int portNumber = config.port.toInt(&portOk);
+ config.valid = !config.ip.isEmpty() && portOk && portNumber >= 1 &&
+  portNumber <= 65535 && !config.key.isEmpty() &&
+  config.latencyMs >= 20 && config.latencyMs <= 8000;
 
  if (!config.valid)
-  blog(LOG_ERROR, "[NNNNN] Configure a valid SRT URL in the bundled config.json.");
+  blog(LOG_ERROR, "[NNNNN] config.json requires ip, port, key and latency_ms.");
 
  return config;
 }
@@ -80,12 +83,14 @@ static bool build_caller_url(const ConnectionConfig &config, QString &result)
  if (!config.valid)
   return false;
 
- QUrl url(config.url);
- QUrlQuery query(url);
- query.removeAllQueryItems(QStringLiteral("mode"));
- query.removeAllQueryItems(QStringLiteral("latency"));
+ QUrl url;
+ url.setScheme(QStringLiteral("srt"));
+ url.setHost(config.ip);
+ url.setPort(config.port.toInt());
+ QUrlQuery query;
  query.addQueryItem(QStringLiteral("mode"), QStringLiteral("caller"));
  query.addQueryItem(QStringLiteral("latency"), QString::number(config.latencyMs * 1000));
+ query.addQueryItem(QStringLiteral("streamid"), config.key);
  url.setQuery(query);
  result = url.toString(QUrl::FullyEncoded);
  return true;
