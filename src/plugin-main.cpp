@@ -29,7 +29,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 }
 
 static constexpr const char *SRT_SOURCE_ID = "nnnnn_srt_feed";
-static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Feed";
+static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
 static QWidget *g_dock = nullptr;
 
 struct ConnectionConfig {
@@ -244,6 +244,16 @@ static obs_source_info srt_source_info{};
 static obs_source_t *ensure_srt_source_exists(void)
 {
  obs_source_t *source = obs_get_source_by_name(SRT_SOURCE_NAME);
+ if (source && strcmp(obs_source_get_id(source), SRT_SOURCE_ID) != 0) {
+  // Retire the previous built-in FFmpeg source so its old SRT URL is no longer exposed.
+  obs_data_t *legacySettings = obs_source_get_settings(source);
+  obs_data_set_string(legacySettings, "input", "");
+  obs_source_update(source, legacySettings);
+  obs_data_release(legacySettings);
+  obs_source_set_name(source, "NNNNN Legacy SRT Decoder (inactive)");
+  obs_source_release(source);
+  source = nullptr;
+ }
  if (source)
   return source;
 
