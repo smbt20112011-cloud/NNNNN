@@ -242,7 +242,7 @@ static void srt_source_enum_active_sources(void *opaque, obs_source_enum_proc_t 
 static obs_source_info srt_source_info = {
  .id = SRT_SOURCE_ID,
  .type = OBS_SOURCE_TYPE_INPUT,
- .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_COMPOSITE,
+ .output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE,
  .get_name = srt_source_get_name,
  .create = srt_source_create,
  .destroy = srt_source_destroy,
