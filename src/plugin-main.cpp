@@ -89,8 +89,9 @@ static QString make_srt_url(const PlayLinkConfig &config)
 
 static obs_source_t *create_internal_receiver()
 {
-	if (!obs_source_get_display_name("vlc_source")) {
-		blog(LOG_ERROR, "[PlayLink] OBS VLC Video Source is unavailable.");
+	// Use OBS Studio's built-in FFmpeg Media Source. VLC is not required.
+	if (!obs_source_get_display_name("ffmpeg_source")) {
+		blog(LOG_ERROR, "[PlayLink] OBS FFmpeg Media Source is unavailable.");
 		return nullptr;
 	}
 
@@ -100,26 +101,21 @@ static obs_source_t *create_internal_receiver()
 		return nullptr;
 	}
 
-	obs_data_t *settings = obs_data_create();
-	obs_data_array_t *playlist = obs_data_array_create();
-	obs_data_t *item = obs_data_create();
-
 	const QByteArray url = make_srt_url(config).toUtf8();
-	obs_data_set_string(item, "value", url.constData());
-	obs_data_set_bool(item, "hidden", false);
-	obs_data_set_bool(item, "selected", true);
-	obs_data_array_push_back(playlist, item);
-	obs_data_set_array(settings, "playlist", playlist);
-	obs_data_set_bool(settings, "loop", false);
-	obs_data_set_bool(settings, "shuffle", false);
-	obs_data_set_int(settings, "network_caching", 1000);
-	obs_data_set_string(settings, "playback_behavior", "always_play");
+	obs_data_t *settings = obs_data_create();
+	obs_data_set_string(settings, "input", url.constData());
+	obs_data_set_string(settings, "input_format", "");
+	obs_data_set_bool(settings, "is_local_file", false);
+	obs_data_set_bool(settings, "restart_on_activate", false);
+	obs_data_set_bool(settings, "hw_decode", false);
+	obs_data_set_bool(settings, "clear_on_media_end", false);
+	obs_data_set_bool(settings, "close_when_inactive", false);
+	obs_data_set_int(settings, "speed_percent", 100);
+	obs_data_set_int(settings, "reconnect_delay_sec", 2);
+	obs_data_set_int(settings, "buffering_mb", 2);
 
 	obs_source_t *receiver =
-		obs_source_create_private("vlc_source", "PlayLink Internal Receiver", settings);
-
-	obs_data_release(item);
-	obs_data_array_release(playlist);
+		obs_source_create_private("ffmpeg_source", "PlayLink Internal Receiver", settings);
 	obs_data_release(settings);
 	return receiver;
 }
@@ -142,12 +138,12 @@ static void *playlink_create(obs_data_t *, obs_source_t *source)
 	if (!obs_source_add_active_child(source, context->receiver)) {
 		obs_source_release(context->receiver);
 		delete context;
-		blog(LOG_ERROR, "[PlayLink] Could not activate the internal VLC receiver.");
+		blog(LOG_ERROR, "[PlayLink] Could not activate the internal FFmpeg receiver.");
 		return nullptr;
 	}
 
 	obs_source_set_audio_active(source, true);
-	blog(LOG_INFO, "[PlayLink] Hidden VLC receiver started.");
+	blog(LOG_INFO, "[PlayLink] Hidden FFmpeg media receiver started.");
 	return context;
 }
 
