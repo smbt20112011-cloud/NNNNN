@@ -1,12 +1,12 @@
 {
   "name": "NNNNN",
-  "displayName": "NNNNN SRT Caller",
-  "version": "0.1.0",
+  "displayName": "PlayLink Server",
+  "version": "0.2.0",
   "author": "NNNNN",
   "email": "admin@example.com",
   "website": "https://github.com",
   "pluginId": "com.nnnnn.srt.caller",
-  "description": "Custom OBS SRT Caller receiver and dock control panel",
+  "description": "Standalone SRT receiver and native OBS video/audio source",
   "uuid": "550e8400-e29b-41d4-a716-446655440000",
   "dependencies": {
     "obs-studio": {
