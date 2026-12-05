@@ -100,14 +100,23 @@ static const char *playlink_get_name(void *)
 
 static void playlink_get_defaults(obs_data_t *settings)
 {
-	const QByteArray default_url = make_default_srt_url().toUtf8();
-	obs_data_set_string(settings, "input", default_url.constData());
+	obs_data_set_string(settings, "connection_profile", "playlink_server");
 	obs_data_set_string(settings, "input_format", "mpegts");
 	obs_data_set_int(settings, "buffering_mb", 2);
 	obs_data_set_int(settings, "reconnect_delay_sec", 2);
 	obs_data_set_bool(settings, "restart_on_activate", true);
 	obs_data_set_bool(settings, "hw_decode", false);
 	obs_data_set_bool(settings, "close_when_inactive", false);
+}
+
+static obs_properties_t *playlink_get_properties(void *)
+{
+	obs_properties_t *properties = obs_properties_create();
+	obs_property_t *profile = obs_properties_add_list(
+		properties, "connection_profile", "Connection profile",
+		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(profile, "PlayLink Server", "playlink_server");
+	return properties;
 }
 
 static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *settings)
@@ -117,14 +126,21 @@ static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *
 		return nullptr;
 	}
 
-	const char *input = obs_data_get_string(settings, "input");
-	if (!input || !*input) {
-		blog(LOG_ERROR, "[PlayLink] Receiver configuration is missing or invalid. Check the bundled PlayLink configuration.");
+	const char *profile = obs_data_get_string(settings, "connection_profile");
+	if (!profile || strcmp(profile, "playlink_server") != 0) {
+		blog(LOG_ERROR, "[PlayLink] Select the PlayLink Server connection profile.");
 		return nullptr;
 	}
 
+	const QString srt_url = make_default_srt_url();
+	if (srt_url.isEmpty()) {
+		blog(LOG_ERROR, "[PlayLink] PlayLink Server configuration is missing or invalid.");
+		return nullptr;
+	}
+
+	const QByteArray input = srt_url.toUtf8();
 	obs_data_t *child_settings = obs_data_create();
-	obs_data_set_string(child_settings, "input", input);
+	obs_data_set_string(child_settings, "input", input.constData());
 const char *input_format = obs_data_get_string(settings, "input_format");
 	obs_data_set_string(child_settings, "input_format",
 			    input_format && *input_format ? input_format : "mpegts");
@@ -324,6 +340,7 @@ static void register_playlink_source()
 	info.create = playlink_create;
 	info.destroy = playlink_destroy;
 	info.get_defaults = playlink_get_defaults;
+	info.get_properties = playlink_get_properties;
 	info.update = playlink_update;
 	info.get_width = playlink_width;
 	info.get_height = playlink_height;
