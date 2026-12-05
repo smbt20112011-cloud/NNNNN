@@ -1,4 +1,4 @@
-#define MyAppName "NNNNN SRT Caller"
+#define MyAppName "PlayLink Server"
 #ifndef MyAppVersion
   #define MyAppVersion "0.1.0"
 #endif
