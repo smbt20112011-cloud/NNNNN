@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QMouseEvent>
 #include <QEvent>
@@ -106,18 +107,14 @@ static void install_sources_double_click_filter()
 	if (!window || g_sources_filter)
 		return;
 
-	auto *sources = window->findChild<QAbstractItemView *>(QStringLiteral("sources"));
-	if (!sources) {
-		blog(LOG_WARNING, "[PlayLink] OBS Sources item view was not found; protection was not installed.");
-		return;
-	}
-
+	// OBS does not guarantee a stable objectName for the Sources view across
+	// versions/themes. Install at the QApplication level and identify the
+	// actual source-list row from the event target's parent chain instead.
 	auto *filter = new PlayLinkSourcesProtectionFilter();
 	filter->setParent(window);
-	sources->installEventFilter(filter);
-	sources->viewport()->installEventFilter(filter);
+	qApp->installEventFilter(filter);
 	g_sources_filter = filter;
-	blog(LOG_INFO, "[PlayLink] Double-click and context-menu protection installed on OBS Sources view.");
+	blog(LOG_INFO, "[PlayLink] Application-level PlayLink source properties protection installed.");
 }
 
 struct PlayLinkConfig {
