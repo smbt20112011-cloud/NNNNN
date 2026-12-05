@@ -75,7 +75,7 @@ static bool ensure_engine()
  g_vlc = obs_source_create_private("vlc_source", "PlayLink VLC Engine", s);
  obs_data_release(s);
  if (!g_vlc) return false;
- g_scene = obs_scene_create_private("PlayLink Internal Receiver");
+ g_scene = obs_scene_create_private("PlayLink Server");
  if (!g_scene || !obs_scene_add(g_scene, g_vlc)) {
   if (g_scene) obs_scene_release(g_scene);
   g_scene = nullptr;
