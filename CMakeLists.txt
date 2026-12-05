@@ -8,9 +8,10 @@ include(compilerconfig)
 include(defaults)
 include(helpers)
 
-add_library(${CMAKE_PROJECT_NAME} MODULE)
-
 find_package(libobs REQUIRED)
+find_package(Qt6 COMPONENTS Core REQUIRED)
+
+add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 target_link_libraries(
   ${CMAKE_PROJECT_NAME}
@@ -18,8 +19,6 @@ target_link_libraries(
     OBS::libobs
     Qt6::Core
 )
-
-find_package(Qt6 COMPONENTS Core REQUIRED)
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
 
