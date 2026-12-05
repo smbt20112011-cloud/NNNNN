@@ -6,7 +6,7 @@
   "email": "admin@example.com",
   "website": "https://github.com",
   "pluginId": "com.nnnnn.srt.caller",
-  "description": "SRT receiver using the OBS VLC Video Source",
+  "description": "SRT receiver using the OBS built-in FFmpeg Media Source",
   "uuid": "550e8400-e29b-41d4-a716-446655440000",
   "dependencies": {
     "obs-studio": {
