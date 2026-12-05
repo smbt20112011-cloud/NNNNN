@@ -15,23 +15,32 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
 
-# OBS ships the authoritative FFmpeg finder with its source dependency.
-# The source tree is unpacked under .deps by this project's build bootstrap.
-file(GLOB OBS_FFMPEG_FINDER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/obs-studio-*/cmake/finders")
-if(OBS_FFMPEG_FINDER_DIRS)
-  list(APPEND CMAKE_MODULE_PATH ${OBS_FFMPEG_FINDER_DIRS})
+# Resolve the FFmpeg development libraries used by the standalone receiver.
+if(WIN32 OR APPLE)
+  # OBS's prebuilt dependency bundle is paired with this OBS source tree.
+  file(GLOB OBS_FFMPEG_FINDER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/obs-studio-*/cmake/finders")
+  if(OBS_FFMPEG_FINDER_DIRS)
+    list(APPEND CMAKE_MODULE_PATH ${OBS_FFMPEG_FINDER_DIRS})
+  endif()
+  find_package(FFmpeg 6.1 REQUIRED COMPONENTS avcodec avformat avutil swscale swresample)
+  set(PLAYLINK_FFMPEG_LIBRARIES
+    FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale FFmpeg::swresample
+  )
+else()
+  # Ubuntu runners use the distro FFmpeg development packages via pkg-config.
+  find_package(PkgConfig REQUIRED)
+  foreach(component IN ITEMS avcodec avformat avutil swscale swresample)
+    string(TOUPPER "${component}" component_upper)
+    pkg_check_modules(PLAYLINK_${component_upper} REQUIRED IMPORTED_TARGET lib${component})
+    list(APPEND PLAYLINK_FFMPEG_LIBRARIES PkgConfig::PLAYLINK_${component_upper})
+  endforeach()
 endif()
 
-find_package(FFmpeg 6.1 REQUIRED COMPONENTS avcodec avformat avutil swscale swresample)
 target_link_libraries(
   ${CMAKE_PROJECT_NAME}
   PRIVATE
     OBS::libobs
-    FFmpeg::avcodec
-    FFmpeg::avformat
-    FFmpeg::avutil
-    FFmpeg::swscale
-    FFmpeg::swresample
+    ${PLAYLINK_FFMPEG_LIBRARIES}
 )
 
 if(ENABLE_FRONTEND_API)
