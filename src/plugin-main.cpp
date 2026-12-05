@@ -370,6 +370,7 @@ static void receiver_worker(Receiver *receiver)
   receiver->waitCondition.wait_for(lock, std::chrono::seconds(3),
    [receiver]() { return receiver->stop.load(); });
  }
+ receiver->stop.store(true);
  blog(LOG_INFO, "[PlayLink] Native receiver stopped.");
 }
 
