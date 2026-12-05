@@ -81,8 +81,10 @@ static QString make_srt_url(const PlayLinkConfig &config)
 	url.setPort(config.port.toInt());
 
 	QUrlQuery query;
+	// Match the working OBS FFmpeg Media Source SRT caller URL.
+	query.addQueryItem("mode", "caller");
+	query.addQueryItem("latency", QString::number(config.latency * 1000));
 	query.addQueryItem("streamid", config.key);
-	query.addQueryItem("latency", QString::number(config.latency));
 	url.setQuery(query);
 	return url.toString(QUrl::FullyEncoded);
 }
@@ -104,9 +106,9 @@ static obs_source_t *create_internal_receiver()
 	const QByteArray url = make_srt_url(config).toUtf8();
 	obs_data_t *settings = obs_data_create();
 	obs_data_set_string(settings, "input", url.constData());
-	obs_data_set_string(settings, "input_format", "");
+	obs_data_set_string(settings, "input_format", "mpegts");
 	obs_data_set_bool(settings, "is_local_file", false);
-	obs_data_set_bool(settings, "restart_on_activate", false);
+	obs_data_set_bool(settings, "restart_on_activate", true);
 	obs_data_set_bool(settings, "hw_decode", false);
 	obs_data_set_bool(settings, "clear_on_media_end", false);
 	obs_data_set_bool(settings, "close_when_inactive", false);
