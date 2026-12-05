@@ -98,8 +98,7 @@ static bool build_caller_url(const ConnectionConfig &config, QString &result)
  url.setHost(config.ip);
  url.setPort(config.port.toInt());
  QUrlQuery query;
- query.addQueryItem(QStringLiteral("mode"), QStringLiteral("caller"));
- query.addQueryItem(QStringLiteral("latency"), QString::number(config.latencyMs * 1000));
+ // Keep the exact minimal SRT URL form that was previously verified with this server.
  query.addQueryItem(QStringLiteral("streamid"), config.key);
  url.setQuery(query);
  result = url.toString(QUrl::FullyEncoded);
@@ -116,7 +115,7 @@ static obs_properties_t *srt_source_get_properties(void *)
  // Display a read-only URL alias. The real SRT address remains private.
  obs_properties_t *properties = obs_properties_create();
  obs_property_t *urlProperty =
-  obs_properties_add_text(properties, "url", "URL", OBS_TEXT_DEFAULT);
+  obs_properties_add_text(properties, "url", "URL: PlayLink Server", OBS_TEXT_INFO);
  if (urlProperty)
   obs_property_set_enabled(urlProperty, false);
  return properties;
@@ -154,6 +153,9 @@ static void *srt_source_create(obs_data_t *settings, obs_source_t *source)
  obs_data_set_bool(decoderSettings, "is_local_file", false);
  obs_data_set_bool(decoderSettings, "looping", false);
  obs_data_set_bool(decoderSettings, "clear_on_media_end", false);
+ obs_data_set_bool(decoderSettings, "restart_on_activate", false);
+ obs_data_set_bool(decoderSettings, "close_when_inactive", false);
+ obs_data_set_bool(decoderSettings, "log_changes", true);
  obs_data_set_int(decoderSettings, "reconnect_delay_sec", 3);
  // Let FFmpeg probe the incoming transport stream format automatically.
 
@@ -213,7 +215,7 @@ static bool srt_source_audio_render(void *opaque, uint64_t *tsOut,
 {
  (void)sampleRate;
  auto *data = static_cast<SrtSourceData *>(opaque);
- if (!data || !data->decoder || obs_source_audio_pending(data->decoder))
+ if (!data || !data->decoder)
   return false;
 
  const uint64_t timestamp = obs_source_get_audio_timestamp(data->decoder);
@@ -326,7 +328,7 @@ static bool start_srt_source()
   return false;
  if (!set_srt_source_active(true))
   return false;
- blog(LOG_INFO, "[NNNNN] PlayLink Server connection requested.");
+ blog(LOG_INFO, "[NNNNN] PlayLink Server connection requested using the configured SRT endpoint.");
  return true;
 }
 
