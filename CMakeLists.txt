@@ -9,6 +9,7 @@ include(defaults)
 include(helpers)
 
 find_package(libobs REQUIRED)
+find_package(obs-frontend-api REQUIRED)
 find_package(Qt6 COMPONENTS Core Widgets REQUIRED)
 
 add_library(${CMAKE_PROJECT_NAME} MODULE)
