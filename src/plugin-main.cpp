@@ -1,12 +1,18 @@
 #include <obs-module.h>
 #include <obs.h>
+#include <obs-frontend-api.h>
 
 #include <QByteArray>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QMainWindow>
+#include <QPushButton>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QVBoxLayout>
+#include <QWidget>
 
 #include <cstring>
 
@@ -16,8 +22,12 @@ OBS_MODULE_USE_DEFAULT_LOCALE("NNNNN", "en-US")
 MODULE_EXPORT const char *obs_module_name(void) { return "PlayLink Server"; }
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "Private SRT media source using the OBS VLC playback engine";
+	return "Private SRT receiver controlled from the PlayLink dock";
 }
+
+static constexpr const char *SOURCE_ID = "nnnnn_srt_feed";
+static constexpr const char *SOURCE_NAME = "PlayLink Server";
+static QWidget *g_dock = nullptr;
 
 struct PlayLinkConfig {
 	QString ip;
@@ -99,7 +109,6 @@ static obs_source_t *create_internal_receiver()
 	obs_data_set_bool(item, "hidden", false);
 	obs_data_set_bool(item, "selected", true);
 	obs_data_array_push_back(playlist, item);
-
 	obs_data_set_array(settings, "playlist", playlist);
 	obs_data_set_bool(settings, "loop", false);
 	obs_data_set_bool(settings, "shuffle", false);
@@ -117,7 +126,7 @@ static obs_source_t *create_internal_receiver()
 
 static const char *playlink_get_name(void *)
 {
-	return "PlayLink Server";
+	return SOURCE_NAME;
 }
 
 static void *playlink_create(obs_data_t *, obs_source_t *source)
@@ -125,7 +134,6 @@ static void *playlink_create(obs_data_t *, obs_source_t *source)
 	auto *context = new PlayLinkSource;
 	context->source = source;
 	context->receiver = create_internal_receiver();
-
 	if (!context->receiver) {
 		delete context;
 		return nullptr;
@@ -134,12 +142,12 @@ static void *playlink_create(obs_data_t *, obs_source_t *source)
 	if (!obs_source_add_active_child(source, context->receiver)) {
 		obs_source_release(context->receiver);
 		delete context;
-		blog(LOG_ERROR, "[PlayLink] Could not activate the internal receiver.");
+		blog(LOG_ERROR, "[PlayLink] Could not activate the internal VLC receiver.");
 		return nullptr;
 	}
 
 	obs_source_set_audio_active(source, true);
-	blog(LOG_INFO, "[PlayLink] Private media source created; connection details are hidden.");
+	blog(LOG_INFO, "[PlayLink] Hidden VLC receiver started.");
 	return context;
 }
 
@@ -148,12 +156,12 @@ static void playlink_destroy(void *data)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return;
-
 	if (context->receiver) {
 		obs_source_remove_active_child(context->source, context->receiver);
 		obs_source_release(context->receiver);
 	}
 	delete context;
+	blog(LOG_INFO, "[PlayLink] Media source stopped.");
 }
 
 static uint32_t playlink_width(void *data)
@@ -189,7 +197,6 @@ static bool playlink_audio_render(void *data, uint64_t *ts_out,
 
 	struct obs_source_audio_mix child_audio {};
 	obs_source_get_audio_mix(context->receiver, &child_audio);
-
 	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; ++mix) {
 		if ((mixers & (1U << mix)) == 0)
 			continue;
@@ -200,7 +207,6 @@ static bool playlink_audio_render(void *data, uint64_t *ts_out,
 				std::memcpy(output, input, AUDIO_OUTPUT_FRAMES * sizeof(float));
 		}
 	}
-
 	*ts_out = timestamp;
 	UNUSED_PARAMETER(sample_rate);
 	return true;
@@ -217,7 +223,7 @@ static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t call
 static void register_playlink_source()
 {
 	static obs_source_info info = {};
-	info.id = "nnnnn_srt_feed";
+	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE |
 			    OBS_SOURCE_CAP_DONT_SHOW_PROPERTIES;
@@ -233,14 +239,105 @@ static void register_playlink_source()
 	obs_register_source(&info);
 }
 
+static bool start_receiver()
+{
+	obs_source_t *existing = obs_get_source_by_name(SOURCE_NAME);
+	if (existing) {
+		obs_source_release(existing);
+		blog(LOG_WARNING, "[PlayLink] Receiver source already exists.");
+		return false;
+	}
+
+	obs_source_t *current = obs_frontend_get_current_scene();
+	if (!current) {
+		blog(LOG_ERROR, "[PlayLink] No active OBS scene.");
+		return false;
+	}
+
+	obs_source_t *source = obs_source_create(SOURCE_ID, SOURCE_NAME, nullptr, nullptr);
+	if (!source) {
+		obs_source_release(current);
+		blog(LOG_ERROR, "[PlayLink] Could not create media source.");
+		return false;
+	}
+
+	obs_scene_t *scene = obs_scene_from_source(current);
+	obs_sceneitem_t *item = scene ? obs_scene_add(scene, source) : nullptr;
+	obs_source_release(source);
+	obs_source_release(current);
+	if (!item) {
+		blog(LOG_ERROR, "[PlayLink] Could not add media source to current scene.");
+		return false;
+	}
+
+	blog(LOG_INFO, "[PlayLink] Receiver added to Sources as a protected media input.");
+	return true;
+}
+
+static void stop_receiver()
+{
+	obs_source_t *source = obs_get_source_by_name(SOURCE_NAME);
+	if (!source) {
+		blog(LOG_INFO, "[PlayLink] No active receiver to stop.");
+		return;
+	}
+	obs_source_remove(source);
+	obs_source_release(source);
+	blog(LOG_INFO, "[PlayLink] Receiver source removed.");
+}
+
+static void build_dock()
+{
+	if (g_dock)
+		return;
+
+	auto *window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	if (!window)
+		return;
+
+	g_dock = new QWidget(window);
+	g_dock->setObjectName("PlayLinkServerDock");
+	g_dock->setMinimumWidth(230);
+	auto *layout = new QVBoxLayout(g_dock);
+	auto *start = new QPushButton(QStringLiteral("استقبال البث"), g_dock);
+	auto *stop = new QPushButton(QStringLiteral("إيقاف البث"), g_dock);
+	auto *status = new QLabel(QStringLiteral("الحالة: جاهز"), g_dock);
+	status->setAlignment(Qt::AlignCenter);
+	layout->addWidget(start);
+	layout->addWidget(stop);
+	layout->addWidget(status);
+	layout->addStretch();
+
+	QObject::connect(start, &QPushButton::clicked, [status]() {
+		const bool ok = start_receiver();
+		status->setText(ok ? QStringLiteral("الحالة: يتم استقبال البث")
+				   : QStringLiteral("الحالة: تعذر بدء الاستقبال"));
+	});
+	QObject::connect(stop, &QPushButton::clicked, [status]() {
+		stop_receiver();
+		status->setText(QStringLiteral("الحالة: متوقف"));
+	});
+
+	obs_frontend_add_dock_by_id("playlink_server_dock", "PlayLink Server", g_dock);
+}
+
 bool obs_module_load(void)
 {
 	register_playlink_source();
-	blog(LOG_INFO, "[PlayLink] Private Media Source registered.");
+	obs_frontend_add_event_callback(
+		[](enum obs_frontend_event event, void *) {
+			if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
+				build_dock();
+		},
+		nullptr);
+	build_dock();
+	blog(LOG_INFO, "[PlayLink] Dock controls and protected media source registered.");
 	return true;
 }
 
 void obs_module_unload(void)
 {
+	stop_receiver();
+	g_dock = nullptr;
 	blog(LOG_INFO, "[PlayLink] Module unloaded.");
 }
