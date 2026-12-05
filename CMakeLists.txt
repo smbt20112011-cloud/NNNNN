@@ -14,7 +14,17 @@ include(helpers)
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
+find_package(FFmpeg 6.1 REQUIRED COMPONENTS avcodec avformat avutil swscale swresample)
+target_link_libraries(
+  ${CMAKE_PROJECT_NAME}
+  PRIVATE
+    OBS::libobs
+    FFmpeg::avcodec
+    FFmpeg::avformat
+    FFmpeg::avutil
+    FFmpeg::swscale
+    FFmpeg::swresample
+)
 
 if(ENABLE_FRONTEND_API)
   find_package(obs-frontend-api REQUIRED)
