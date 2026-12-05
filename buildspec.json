@@ -1,12 +1,12 @@
 {
   "name": "NNNNN",
   "displayName": "PlayLink Server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "NNNNN",
   "email": "admin@example.com",
   "website": "https://github.com",
   "pluginId": "com.nnnnn.srt.caller",
-  "description": "Standalone SRT receiver and native OBS video/audio source",
+  "description": "SRT receiver using the OBS VLC Video Source",
   "uuid": "550e8400-e29b-41d4-a716-446655440000",
   "dependencies": {
     "obs-studio": {
