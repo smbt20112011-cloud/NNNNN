@@ -142,7 +142,7 @@ const char *input_format = obs_data_get_string(settings, "input_format");
 	obs_data_set_int(child_settings, "buffering_mb", buffering > 0 ? buffering : 2);
 
 	obs_source_t *receiver =
-		obs_source_create_private("ffmpeg_source", INTERNAL_NAME, child_settings, nullptr);
+		obs_source_create_private("ffmpeg_source", INTERNAL_NAME, child_settings);
 	obs_data_release(child_settings);
 	UNUSED_PARAMETER(parent);
 	return receiver;
