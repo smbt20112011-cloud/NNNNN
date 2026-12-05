@@ -7,7 +7,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
-#include <QListWidget>
+#include <QAbstractItemView>
+#include <QContextMenuEvent>
 #include <QMouseEvent>
 #include <QEvent>
 #include <QMainWindow>
@@ -34,24 +35,65 @@ static constexpr const char *SOURCE_NAME = "NNNNN SRT Caller Feed";
 static QWidget *g_dock = nullptr;
 static QObject *g_sources_filter = nullptr;
 
-// Block only a double-click on the PlayLink source row. The native
-// ffmpeg_source remains unchanged and continues to receive SRT normally.
-class PlayLinkSourcesDoubleClickFilter final : public QObject {
+// Protect only the PlayLink media row. OBS delivers row mouse events to
+// QAbstractItemView::viewport(), not necessarily to the view itself.
+class PlayLinkSourcesProtectionFilter final : public QObject {
+	bool isPlayLinkRow(QAbstractItemView *view, const QPoint &position) const
+	{
+		if (!view)
+			return false;
+		const QModelIndex index = view->indexAt(position);
+		return index.isValid() &&
+		       index.data(Qt::DisplayRole).toString() == QString::fromUtf8(SOURCE_NAME);
+	}
+
+	QAbstractItemView *sourceView(QObject *watched) const
+	{
+		auto *view = qobject_cast<QAbstractItemView *>(watched);
+		if (view)
+			return view;
+		for (QObject *parent = watched ? watched->parent() : nullptr; parent;
+		     parent = parent->parent()) {
+			view = qobject_cast<QAbstractItemView *>(parent);
+			if (view)
+				return view;
+		}
+		return nullptr;
+	}
+
+	QPoint viewPosition(QObject *watched, QAbstractItemView *view,
+			    const QPoint &position) const
+	{
+		if (watched == view->viewport())
+			return position;
+		return view->viewport()->mapFrom(view, position);
+	}
+
 protected:
 	bool eventFilter(QObject *watched, QEvent *event) override
 	{
-		if (event->type() != QEvent::MouseButtonDblClick)
+		if (event->type() != QEvent::MouseButtonDblClick &&
+		    event->type() != QEvent::ContextMenu)
 			return QObject::eventFilter(watched, event);
 
-		auto *list = qobject_cast<QListWidget *>(watched);
-		auto *mouse = static_cast<QMouseEvent *>(event);
-		if (!list || !mouse || mouse->button() != Qt::LeftButton)
+		auto *view = sourceView(watched);
+		if (!view)
 			return QObject::eventFilter(watched, event);
 
-		QListWidgetItem *item = list->itemAt(mouse->position().toPoint());
-		if (item && item->text() == QString::fromUtf8(SOURCE_NAME)) {
+		QPoint position;
+		if (event->type() == QEvent::MouseButtonDblClick) {
+			auto *mouse = static_cast<QMouseEvent *>(event);
+			if (mouse->button() != Qt::LeftButton)
+				return QObject::eventFilter(watched, event);
+			position = mouse->position().toPoint();
+		} else {
+			auto *context = static_cast<QContextMenuEvent *>(event);
+			position = context->pos();
+		}
+
+		if (isPlayLinkRow(view, viewPosition(watched, view, position))) {
 			event->accept();
-			blog(LOG_INFO, "[PlayLink] Properties double-click blocked for receiver source.");
+			blog(LOG_INFO, "[PlayLink] Properties access blocked for receiver source.");
 			return true;
 		}
 		return QObject::eventFilter(watched, event);
@@ -64,17 +106,18 @@ static void install_sources_double_click_filter()
 	if (!window || g_sources_filter)
 		return;
 
-	auto *sources = window->findChild<QListWidget *>(QStringLiteral("sources"));
+	auto *sources = window->findChild<QAbstractItemView *>(QStringLiteral("sources"));
 	if (!sources) {
-		blog(LOG_WARNING, "[PlayLink] Could not find OBS Sources list for double-click protection.");
+		blog(LOG_WARNING, "[PlayLink] OBS Sources item view was not found; protection was not installed.");
 		return;
 	}
 
-	auto *filter = new PlayLinkSourcesDoubleClickFilter();
+	auto *filter = new PlayLinkSourcesProtectionFilter();
 	filter->setParent(window);
 	sources->installEventFilter(filter);
+	sources->viewport()->installEventFilter(filter);
 	g_sources_filter = filter;
-	blog(LOG_INFO, "[PlayLink] Double-click protection installed for PlayLink source.");
+	blog(LOG_INFO, "[PlayLink] Double-click and context-menu protection installed on OBS Sources view.");
 }
 
 struct PlayLinkConfig {
