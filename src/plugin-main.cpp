@@ -110,18 +110,6 @@ static void playlink_get_defaults(obs_data_t *settings)
 	obs_data_set_bool(settings, "close_when_inactive", false);
 }
 
-static obs_properties_t *playlink_get_properties(void *)
-{
-	obs_properties_t *properties = obs_properties_create();
-	obs_properties_add_text(properties, "input", "SRT URL", OBS_TEXT_DEFAULT);
-	obs_properties_add_text(properties, "input_format", "Input format", OBS_TEXT_DEFAULT);
-	obs_properties_add_int(properties, "buffering_mb", "Network buffering (MB)", 1, 32, 1);
-	obs_properties_add_int(properties, "reconnect_delay_sec", "Reconnect delay (seconds)", 1, 30, 1);
-	obs_properties_add_bool(properties, "restart_on_activate", "Restart playback when source becomes active");
-	obs_properties_add_bool(properties, "hw_decode", "Use hardware decoding");
-	return properties;
-}
-
 static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *settings)
 {
 	if (!obs_source_get_display_name("ffmpeg_source")) {
@@ -131,7 +119,7 @@ static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *
 
 	const char *input = obs_data_get_string(settings, "input");
 	if (!input || !*input) {
-		blog(LOG_ERROR, "[PlayLink] SRT URL is empty. Open PlayLink SRT properties and enter the receiver URL.");
+		blog(LOG_ERROR, "[PlayLink] Receiver configuration is missing or invalid. Check the bundled PlayLink configuration.");
 		return nullptr;
 	}
 
@@ -336,7 +324,6 @@ static void register_playlink_source()
 	info.create = playlink_create;
 	info.destroy = playlink_destroy;
 	info.get_defaults = playlink_get_defaults;
-	info.get_properties = playlink_get_properties;
 	info.update = playlink_update;
 	info.get_width = playlink_width;
 	info.get_height = playlink_height;
@@ -370,7 +357,7 @@ static void build_dock()
 	auto *layout = new QVBoxLayout(g_dock);
 	auto *title = new QLabel(QStringLiteral("PlayLink Server"), g_dock);
 	auto *instruction = new QLabel(
-		QStringLiteral("لإضافة مدخل بث مستقل:\nافتح قائمة المصادر (+) واختر PlayLink SRT.\nأدخل رابط SRT في خصائص المصدر."),
+		QStringLiteral("لإضافة مدخل بث مستقل:\nافتح قائمة المصادر (+) واختر PlayLink SRT.\nسيتم تحميل إعدادات الاستقبال تلقائيًا دون عرض عنوان الخادم أو بيانات الاتصال."),
 		g_dock);
 	instruction->setWordWrap(true);
 	layout->addWidget(title);
