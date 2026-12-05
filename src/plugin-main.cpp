@@ -29,7 +29,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 }
 
 static constexpr const char *SRT_SOURCE_ID = "nnnnn_srt_feed";
-static constexpr const char *SRT_SOURCE_NAME = "NNNNN SRT Caller Feed";
+static constexpr const char *SRT_SOURCE_NAME = "PlayLink Server";
 static QWidget *g_dock = nullptr;
 
 struct ConnectionConfig {
@@ -111,8 +111,10 @@ static const char *srt_source_get_name(void *)
 
 static obs_properties_t *srt_source_get_properties(void *)
 {
- // Connection details are intentionally private and are not exposed in OBS properties.
- return obs_properties_create();
+ // Show a friendly alias in OBS without exposing the real SRT endpoint.
+ obs_properties_t *properties = obs_properties_create();
+ obs_properties_add_text(properties, "url", "URL", OBS_TEXT_INFO);
+ return properties;
 }
 
 static void srt_source_apply_connection(SrtSourceData *data, bool active)
@@ -142,6 +144,7 @@ static void *srt_source_create(obs_data_t *settings, obs_source_t *source)
 {
  auto *data = new SrtSourceData;
  data->parent = source;
+ obs_data_set_default_string(settings, "url", "PlayLink Server");
 
  obs_data_t *decoderSettings = obs_data_create();
  obs_data_set_bool(decoderSettings, "is_local_file", false);
@@ -204,6 +207,7 @@ static uint32_t srt_source_get_height(void *opaque)
 static bool srt_source_audio_render(void *opaque, uint64_t *tsOut,
  struct obs_source_audio_mix *audioOutput, uint32_t mixers, size_t channels, size_t sampleRate)
 {
+ (void)sampleRate;
  auto *data = static_cast<SrtSourceData *>(opaque);
  if (!data || !data->decoder || obs_source_audio_pending(data->decoder))
   return false;
@@ -242,21 +246,33 @@ static obs_source_info srt_source_info{};
 static obs_source_t *ensure_srt_source_exists(void)
 {
  obs_source_t *source = obs_get_source_by_name(SRT_SOURCE_NAME);
- if (source && strcmp(obs_source_get_id(source), SRT_SOURCE_ID) != 0) {
-  // Retire the previous built-in FFmpeg source so its old SRT URL is no longer exposed.
-  obs_data_t *legacySettings = obs_source_get_settings(source);
-  obs_data_set_string(legacySettings, "input", "");
-  obs_source_update(source, legacySettings);
-  obs_data_release(legacySettings);
-  obs_source_set_name(source, "NNNNN Legacy SRT Decoder (inactive)");
-  obs_source_release(source);
-  source = nullptr;
+
+ // Migrate the previous custom source name without creating a duplicate.
+ if (!source) {
+  source = obs_get_source_by_name("NNNNN SRT Caller Feed");
+  if (source && strcmp(obs_source_get_id(source), SRT_SOURCE_ID) == 0)
+   obs_source_set_name(source, SRT_SOURCE_NAME);
+ }
+
+ // Retire the old public FFmpeg source and remove its exposed connection URL.
+ if (!source) {
+  source = obs_get_source_by_name("NNNNN SRT Caller");
+  if (source && strcmp(obs_source_get_id(source), SRT_SOURCE_ID) != 0) {
+   obs_data_t *legacySettings = obs_source_get_settings(source);
+   obs_data_set_string(legacySettings, "input", "");
+   obs_source_update(source, legacySettings);
+   obs_data_release(legacySettings);
+   obs_source_set_name(source, "NNNNN Legacy SRT Decoder (inactive)");
+   obs_source_release(source);
+   source = nullptr;
+  }
  }
  if (source)
   return source;
 
  obs_data_t *settings = obs_data_create();
  obs_data_set_bool(settings, "active", false);
+ obs_data_set_default_string(settings, "url", "PlayLink Server");
  source = obs_source_create(SRT_SOURCE_ID, SRT_SOURCE_NAME, settings, nullptr);
  obs_data_release(settings);
  return source;
@@ -353,7 +369,7 @@ static void build_custom_dock()
   statusLabel->setText(QStringLiteral("الحالة: متوقف"));
  });
 
- obs_frontend_add_dock_by_id("nnnnn_srt_caller_dock", "NNNNN SRT Caller", g_dock);
+ obs_frontend_add_dock_by_id("nnnnn_srt_caller_dock", "PlayLink Server", g_dock);
  blog(LOG_INFO, "[NNNNN] Minimal SRT Caller dock registered.");
 }
 
