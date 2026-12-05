@@ -334,7 +334,7 @@ static void register_playlink_source()
 	static obs_source_info info = {};
 	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE |
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO |
 			    OBS_SOURCE_CONTROLLABLE_MEDIA;
 	info.get_name = playlink_get_name;
 	info.create = playlink_create;
