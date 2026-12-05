@@ -25,6 +25,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 	return "Private SRT receiver controlled from the PlayLink dock";
 }
 
+static constexpr const char *SOURCE_ID = "nnnnn_srt_feed";
 static constexpr const char *SOURCE_NAME = "NNNNN SRT Caller Feed";
 static QWidget *g_dock = nullptr;
 
