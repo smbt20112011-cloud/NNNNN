@@ -208,8 +208,6 @@ static bool srt_source_audio_render(void *opaque, uint64_t *tsOut,
  if (!data || !data->decoder || obs_source_audio_pending(data->decoder))
   return false;
 
- obs_source_audio_render(data->decoder, mixers, channels, sampleRate, AUDIO_OUTPUT_FRAMES);
-
  const uint64_t timestamp = obs_source_get_audio_timestamp(data->decoder);
  if (!timestamp)
   return false;
@@ -236,7 +234,7 @@ static void srt_source_enum_active_sources(void *opaque, obs_source_enum_proc_t 
 {
  auto *data = static_cast<SrtSourceData *>(opaque);
  if (data && data->decoder)
-  callback(data->decoder, param);
+  callback(data->parent, data->decoder, param);
 }
 
 static obs_source_info srt_source_info{};
