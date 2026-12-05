@@ -25,8 +25,7 @@ MODULE_EXPORT const char *obs_module_description(void)
 	return "Private SRT receiver controlled from the PlayLink dock";
 }
 
-static constexpr const char *SOURCE_ID = "nnnnn_srt_feed";
-static constexpr const char *SOURCE_NAME = "PlayLink Server";
+static constexpr const char *SOURCE_NAME = "NNNNN SRT Caller Feed";
 static QWidget *g_dock = nullptr;
 
 struct PlayLinkConfig {
@@ -117,7 +116,7 @@ static obs_source_t *create_internal_receiver()
 	obs_data_set_int(settings, "buffering_mb", 2);
 
 	obs_source_t *receiver =
-		obs_source_create_private("ffmpeg_source", "PlayLink Internal Receiver", settings);
+		obs_source_create("ffmpeg_source", SOURCE_NAME, settings, nullptr);
 	obs_data_release(settings);
 	return receiver;
 }
@@ -294,7 +293,7 @@ static bool start_receiver()
 	obs_source_t *existing = obs_get_source_by_name(SOURCE_NAME);
 	if (existing) {
 		obs_source_release(existing);
-		blog(LOG_WARNING, "[PlayLink] Receiver source already exists.");
+		blog(LOG_WARNING, "[PlayLink] Media source already exists.");
 		return false;
 	}
 
@@ -304,22 +303,16 @@ static bool start_receiver()
 		return false;
 	}
 
-	obs_source_t *source = obs_source_create(SOURCE_ID, SOURCE_NAME, nullptr, nullptr);
-	if (!source) {
+	if (!obs_source_get_display_name("ffmpeg_source")) {
 		obs_source_release(current);
-		blog(LOG_ERROR, "[PlayLink] Could not create media source.");
+		blog(LOG_ERROR, "[PlayLink] OBS FFmpeg Media Source is unavailable.");
 		return false;
 	}
 
-	// This is a genuine OBS input source with the Media icon, but it must
-	// never expose a Properties dialog.  The source intentionally has no
-	// get_properties callback; verify that OBS considers it non-configurable
-	// before adding it to any scene.
-	if (obs_source_configurable(source)) {
-		blog(LOG_ERROR, "[PlayLink] Safety check failed: source unexpectedly exposes properties.");
-		obs_source_remove(source);
-		obs_source_release(source);
+	obs_source_t *source = create_internal_receiver();
+	if (!source) {
 		obs_source_release(current);
+		blog(LOG_ERROR, "[PlayLink] Could not create the FFmpeg Media Source.");
 		return false;
 	}
 
@@ -328,14 +321,13 @@ static bool start_receiver()
 	obs_source_release(source);
 	obs_source_release(current);
 	if (!item) {
-		blog(LOG_ERROR, "[PlayLink] Could not add media source to current scene.");
+		blog(LOG_ERROR, "[PlayLink] Could not add FFmpeg Media Source to current scene.");
 		return false;
 	}
 
-	blog(LOG_INFO, "[PlayLink] Receiver added to Sources as a protected media input.");
+	blog(LOG_INFO, "[PlayLink] Native FFmpeg Media Source added to Sources.");
 	return true;
 }
-
 static void stop_receiver()
 {
 	obs_source_t *source = obs_get_source_by_name(SOURCE_NAME);
@@ -385,7 +377,6 @@ static void build_dock()
 
 bool obs_module_load(void)
 {
-	register_playlink_source();
 	obs_frontend_add_event_callback(
 		[](enum obs_frontend_event event, void *) {
 			if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
@@ -393,7 +384,7 @@ bool obs_module_load(void)
 		},
 		nullptr);
 	build_dock();
-	blog(LOG_INFO, "[PlayLink] Dock controls and protected media source registered.");
+	blog(LOG_INFO, "[PlayLink] Dock controls and native FFmpeg Media Source workflow registered.");
 	return true;
 }
 
