@@ -130,7 +130,6 @@ static bool add_private_scene()
  if (scene) {
   if (obs_scene_find_source(scene, SOURCE_NAME)) ok = true;
   else if (obs_scene_add(scene, child)) {
-   obs_source_set_name(child, SOURCE_NAME);
    ok = true;
   }
  }
