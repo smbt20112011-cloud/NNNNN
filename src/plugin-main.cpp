@@ -144,6 +144,8 @@ static void *playlink_create(obs_data_t *, obs_source_t *source)
 		return nullptr;
 	}
 
+	// Forward decoded audio from the private FFmpeg child to the wrapper.
+	obs_source_add_audio_capture_callback(context->receiver, playlink_audio_capture, context);
 	obs_source_set_audio_active(source, true);
 	blog(LOG_INFO, "[PlayLink] Hidden FFmpeg media receiver started.");
 	return context;
@@ -155,6 +157,7 @@ static void playlink_destroy(void *data)
 	if (!context)
 		return;
 	if (context->receiver) {
+		obs_source_remove_audio_capture_callback(context->receiver, playlink_audio_capture, context);
 		obs_source_remove_active_child(context->source, context->receiver);
 		obs_source_release(context->receiver);
 	}
@@ -162,52 +165,28 @@ static void playlink_destroy(void *data)
 	blog(LOG_INFO, "[PlayLink] Media source stopped.");
 }
 
-static uint32_t playlink_width(void *data)
-{
-	const auto *context = static_cast<PlayLinkSource *>(data);
-	return context && context->receiver ? obs_source_get_width(context->receiver) : 0;
-}
-
-static uint32_t playlink_height(void *data)
-{
-	const auto *context = static_cast<PlayLinkSource *>(data);
-	return context && context->receiver ? obs_source_get_height(context->receiver) : 0;
-}
-
-static void playlink_video_render(void *data, gs_effect_t *)
+// FFmpeg Media Source emits asynchronous frames. Forward those frames through
+// OBS's async-video API; it has no synchronous video_render callback.
+static void playlink_video_tick(void *data, float)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	if (context && context->receiver)
-		obs_source_video_render(context->receiver);
+	if (!context || !context->receiver)
+		return;
+
+	obs_source_frame *frame = obs_source_get_frame(context->receiver);
+	if (!frame)
+		return;
+
+	obs_source_output_video(context->source, frame);
+	obs_source_release_frame(context->receiver, frame);
 }
 
-static bool playlink_audio_render(void *data, uint64_t *ts_out,
-				  struct obs_source_audio_mix *audio_output,
-				  uint32_t mixers, size_t channels, size_t sample_rate)
+static void playlink_audio_capture(void *param, obs_source_t *,
+				   const struct obs_source_audio *audio)
 {
-	auto *context = static_cast<PlayLinkSource *>(data);
-	if (!context || !context->receiver || obs_source_audio_pending(context->receiver))
-		return false;
-
-	const uint64_t timestamp = obs_source_get_audio_timestamp(context->receiver);
-	if (!timestamp)
-		return false;
-
-	struct obs_source_audio_mix child_audio {};
-	obs_source_get_audio_mix(context->receiver, &child_audio);
-	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; ++mix) {
-		if ((mixers & (1U << mix)) == 0)
-			continue;
-		for (size_t channel = 0; channel < channels; ++channel) {
-			float *output = audio_output->output[mix].data[channel];
-			float *input = child_audio.output[mix].data[channel];
-			if (output && input)
-				std::memcpy(output, input, AUDIO_OUTPUT_FRAMES * sizeof(float));
-		}
-	}
-	*ts_out = timestamp;
-	UNUSED_PARAMETER(sample_rate);
-	return true;
+	auto *context = static_cast<PlayLinkSource *>(param);
+	if (context && context->source && audio)
+		obs_source_output_audio(context->source, audio);
 }
 
 static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t callback,
@@ -273,15 +252,12 @@ static void register_playlink_source()
 	static obs_source_info info = {};
 	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE |
+	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO |
 			    OBS_SOURCE_CONTROLLABLE_MEDIA | OBS_SOURCE_CAP_DONT_SHOW_PROPERTIES;
 	info.get_name = playlink_get_name;
 	info.create = playlink_create;
 	info.destroy = playlink_destroy;
-	info.get_width = playlink_width;
-	info.get_height = playlink_height;
-	info.video_render = playlink_video_render;
-	info.audio_render = playlink_audio_render;
+	info.video_tick = playlink_video_tick;
 	info.enum_active_sources = playlink_enum_active_sources;
 	info.media_play_pause = playlink_media_play_pause;
 	info.media_restart = playlink_media_restart;
