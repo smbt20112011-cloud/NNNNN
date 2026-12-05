@@ -9,7 +9,7 @@ include(defaults)
 include(helpers)
 
 find_package(libobs REQUIRED)
-find_package(Qt6 COMPONENTS Core REQUIRED)
+find_package(Qt6 COMPONENTS Core Widgets REQUIRED)
 
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
@@ -17,7 +17,9 @@ target_link_libraries(
   ${CMAKE_PROJECT_NAME}
   PRIVATE
     OBS::libobs
+    OBS::obs-frontend-api
     Qt6::Core
+    Qt6::Widgets
 )
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
