@@ -257,6 +257,18 @@ static bool start_receiver()
 		return false;
 	}
 
+	// This is a genuine OBS input source with the Media icon, but it must
+	// never expose a Properties dialog.  The source intentionally has no
+	// get_properties callback; verify that OBS considers it non-configurable
+	// before adding it to any scene.
+	if (obs_source_configurable(source)) {
+		blog(LOG_ERROR, "[PlayLink] Safety check failed: source unexpectedly exposes properties.");
+		obs_source_remove(source);
+		obs_source_release(source);
+		obs_source_release(current);
+		return false;
+	}
+
 	obs_scene_t *scene = obs_scene_from_source(current);
 	obs_sceneitem_t *item = scene ? obs_scene_add(scene, source) : nullptr;
 	obs_source_release(source);
