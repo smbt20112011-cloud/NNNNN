@@ -7,6 +7,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QListWidget>
+#include <QMouseEvent>
+#include <QEvent>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QUrl>
@@ -27,7 +30,52 @@ MODULE_EXPORT const char *obs_module_description(void)
 
 static constexpr const char *SOURCE_ID = "nnnnn_srt_feed";
 static constexpr const char *SOURCE_NAME = "NNNNN SRT Caller Feed";
+
 static QWidget *g_dock = nullptr;
+static QObject *g_sources_filter = nullptr;
+
+// Block only a double-click on the PlayLink source row. The native
+// ffmpeg_source remains unchanged and continues to receive SRT normally.
+class PlayLinkSourcesDoubleClickFilter final : public QObject {
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() != QEvent::MouseButtonDblClick)
+			return QObject::eventFilter(watched, event);
+
+		auto *list = qobject_cast<QListWidget *>(watched);
+		auto *mouse = static_cast<QMouseEvent *>(event);
+		if (!list || !mouse || mouse->button() != Qt::LeftButton)
+			return QObject::eventFilter(watched, event);
+
+		QListWidgetItem *item = list->itemAt(mouse->position().toPoint());
+		if (item && item->text() == QString::fromUtf8(SOURCE_NAME)) {
+			event->accept();
+			blog(LOG_INFO, "[PlayLink] Properties double-click blocked for receiver source.");
+			return true;
+		}
+		return QObject::eventFilter(watched, event);
+	}
+};
+
+static void install_sources_double_click_filter()
+{
+	auto *window = static_cast<QWidget *>(obs_frontend_get_main_window());
+	if (!window || g_sources_filter)
+		return;
+
+	auto *sources = window->findChild<QListWidget *>(QStringLiteral("sources"));
+	if (!sources) {
+		blog(LOG_WARNING, "[PlayLink] Could not find OBS Sources list for double-click protection.");
+		return;
+	}
+
+	auto *filter = new PlayLinkSourcesDoubleClickFilter();
+	filter->setParent(window);
+	sources->installEventFilter(filter);
+	g_sources_filter = filter;
+	blog(LOG_INFO, "[PlayLink] Double-click protection installed for PlayLink source.");
+}
 
 struct PlayLinkConfig {
 	QString ip;
@@ -380,12 +428,15 @@ bool obs_module_load(void)
 {
 	obs_frontend_add_event_callback(
 		[](enum obs_frontend_event event, void *) {
-			if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
+			if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
 				build_dock();
+				install_sources_double_click_filter();
+			}
 		},
 		nullptr);
 	build_dock();
-	blog(LOG_INFO, "[PlayLink] Dock controls and native FFmpeg Media Source workflow registered.");
+	install_sources_double_click_filter();
+	blog(LOG_INFO, "[PlayLink] Dock controls, native FFmpeg Media Source, and targeted double-click protection registered.");
 	return true;
 }
 
