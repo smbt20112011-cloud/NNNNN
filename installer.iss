@@ -1,6 +1,6 @@
 #define MyAppName "PlayLink Server"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.3.0"
 #endif
 
 [Setup]
