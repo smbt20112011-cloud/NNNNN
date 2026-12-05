@@ -8,6 +8,8 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMainWindow>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -135,7 +137,9 @@ static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *
 
 	obs_data_t *child_settings = obs_data_create();
 	obs_data_set_string(child_settings, "input", input);
-	obs_data_set_string(child_settings, "input_format", obs_data_get_string(settings, "input_format"));
+const char *input_format = obs_data_get_string(settings, "input_format");
+	obs_data_set_string(child_settings, "input_format",
+			    input_format && *input_format ? input_format : "mpegts");
 	obs_data_set_bool(child_settings, "is_local_file", false);
 	obs_data_set_bool(child_settings, "restart_on_activate",
 			  obs_data_get_bool(settings, "restart_on_activate"));
@@ -143,9 +147,11 @@ static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *
 	obs_data_set_bool(child_settings, "clear_on_media_end", false);
 	obs_data_set_bool(child_settings, "close_when_inactive", false);
 	obs_data_set_int(child_settings, "speed_percent", 100);
+	const int reconnect_delay = (int)obs_data_get_int(settings, "reconnect_delay_sec");
+	const int buffering = (int)obs_data_get_int(settings, "buffering_mb");
 	obs_data_set_int(child_settings, "reconnect_delay_sec",
-			 obs_data_get_int(settings, "reconnect_delay_sec"));
-	obs_data_set_int(child_settings, "buffering_mb", obs_data_get_int(settings, "buffering_mb"));
+			 reconnect_delay > 0 ? reconnect_delay : 2);
+	obs_data_set_int(child_settings, "buffering_mb", buffering > 0 ? buffering : 2);
 
 	obs_source_t *receiver =
 		obs_source_create_private("ffmpeg_source", INTERNAL_NAME, child_settings, nullptr);
