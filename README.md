@@ -1,19 +1,17 @@
 # PlayLink Server for OBS Studio
 
-PlayLink Server is a dedicated OBS media source for receiving a private SRT feed.
+PlayLink Server adds a control dock and a protected media input to OBS Studio.
 
 ## Use
 
-1. Install the plugin and restart OBS Studio.
-2. In the **Sources** panel, click **+** and select **PlayLink Server**.
-3. The source reads its private SRT configuration internally and starts receiving through OBS's installed VLC Video Source.
-4. No VLC properties, playlist, IP address, port, or stream ID are shown to the user.
+1. Open the **PlayLink Server** dock from OBS docks.
+2. Click **استقبال البث** (Start receiving).
+3. PlayLink creates a **PlayLink Server** input in the current scene's Sources list. The input receives the configured SRT stream through OBS's installed VLC Video Source.
+4. The input is intentionally protected: double-clicking it does not open VLC properties or expose the SRT URL, IP address, port, or stream ID.
+5. Click **إيقاف البث** (Stop receiving) in the dock to remove the input and stop reception.
 
-The source is implemented as a native OBS input source with video and audio output. Its internal VLC receiver is managed as a child source and is not exposed as a separate source in the scene.
-
-## Runtime requirements
+## Requirements
 
 - OBS Studio with the VLC Video Source plugin available.
-- VLC with the same architecture as OBS.
-- A VLC build with SRT protocol support.
-- The packaged private receiver configuration.
+- VLC matching the architecture of OBS, with SRT protocol support.
+- The private receiver configuration packaged with the plugin.
