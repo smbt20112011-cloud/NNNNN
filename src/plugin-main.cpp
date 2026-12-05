@@ -216,13 +216,63 @@ static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t call
 		callback(context->source, context->receiver, param);
 }
 
+// Expose OBS media controls on the wrapper while keeping the FFmpeg
+// receiver private. This makes PlayLink a controllable Media input, not
+// merely a source that borrows the Media icon.
+static void playlink_media_play_pause(void *data, bool pause)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	if (context && context->receiver)
+		obs_source_media_play_pause(context->receiver, pause);
+}
+
+static void playlink_media_restart(void *data)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	if (context && context->receiver)
+		obs_source_media_restart(context->receiver);
+}
+
+static void playlink_media_stop(void *data)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	if (context && context->receiver)
+		obs_source_media_stop(context->receiver);
+}
+
+static int64_t playlink_media_get_duration(void *data)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	return context && context->receiver ? obs_source_media_get_duration(context->receiver) : 0;
+}
+
+static int64_t playlink_media_get_time(void *data)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	return context && context->receiver ? obs_source_media_get_time(context->receiver) : 0;
+}
+
+static void playlink_media_set_time(void *data, int64_t milliseconds)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	if (context && context->receiver)
+		obs_source_media_set_time(context->receiver, milliseconds);
+}
+
+static enum obs_media_state playlink_media_get_state(void *data)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	return context && context->receiver ? obs_source_media_get_state(context->receiver)
+					    : OBS_MEDIA_STATE_NONE;
+}
+
 static void register_playlink_source()
 {
 	static obs_source_info info = {};
 	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE |
-			    OBS_SOURCE_CAP_DONT_SHOW_PROPERTIES;
+			    OBS_SOURCE_CONTROLLABLE_MEDIA | OBS_SOURCE_CAP_DONT_SHOW_PROPERTIES;
 	info.get_name = playlink_get_name;
 	info.create = playlink_create;
 	info.destroy = playlink_destroy;
@@ -231,6 +281,13 @@ static void register_playlink_source()
 	info.video_render = playlink_video_render;
 	info.audio_render = playlink_audio_render;
 	info.enum_active_sources = playlink_enum_active_sources;
+	info.media_play_pause = playlink_media_play_pause;
+	info.media_restart = playlink_media_restart;
+	info.media_stop = playlink_media_stop;
+	info.media_get_duration = playlink_media_get_duration;
+	info.media_get_time = playlink_media_get_time;
+	info.media_set_time = playlink_media_set_time;
+	info.media_get_state = playlink_media_get_state;
 	info.icon_type = OBS_ICON_TYPE_MEDIA;
 	obs_register_source(&info);
 }
