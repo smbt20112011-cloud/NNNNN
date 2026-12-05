@@ -14,6 +14,14 @@ include(helpers)
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
+
+# OBS ships the authoritative FFmpeg finder with its source dependency.
+# The source tree is unpacked under .deps by this project's build bootstrap.
+file(GLOB OBS_FFMPEG_FINDER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/obs-studio-*/cmake/finders")
+if(OBS_FFMPEG_FINDER_DIRS)
+  list(APPEND CMAKE_MODULE_PATH ${OBS_FFMPEG_FINDER_DIRS})
+endif()
+
 find_package(FFmpeg 6.1 REQUIRED COMPONENTS avcodec avformat avutil swscale swresample)
 target_link_libraries(
   ${CMAKE_PROJECT_NAME}
