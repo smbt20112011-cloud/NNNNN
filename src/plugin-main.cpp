@@ -129,14 +129,11 @@ static bool add_private_scene()
  bool ok = false;
  if (scene) {
   if (obs_scene_find_source(scene, SOURCE_NAME)) ok = true;
-  else if (obs_scene_add(scene, child)) {
-   ok = true;
-  }
+  else if (obs_scene_add(scene, child)) ok = true;
  }
  obs_source_release(current);
  return ok;
 }
-
 static bool start_receiver()
 {
  Config c = read_config();
@@ -151,6 +148,68 @@ static bool start_receiver()
  }
  blog(LOG_INFO, "[PlayLink] SRT receiver started through VLC Video Source.");
  return true;
+}
+
+struct PlayLinkSource {
+ obs_source_t *sceneSource = nullptr;
+};
+
+static const char *playlink_source_name(void *)
+{
+ return "PlayLink Server";
+}
+
+static void *playlink_source_create(obs_data_t *, obs_source_t *)
+{
+ if (!ensure_engine()) return nullptr;
+ auto *ctx = new PlayLinkSource;
+ ctx->sceneSource = obs_scene_get_source(g_scene);
+ if (!ctx->sceneSource) {
+  delete ctx;
+  return nullptr;
+ }
+ return ctx;
+}
+
+static void playlink_source_destroy(void *data)
+{
+ auto *ctx = static_cast<PlayLinkSource *>(data);
+ if (!ctx) return;
+ if (ctx->sceneSource) obs_source_release(ctx->sceneSource);
+ delete ctx;
+}
+
+static uint32_t playlink_source_width(void *data)
+{
+ auto *ctx = static_cast<PlayLinkSource *>(data);
+ return ctx && ctx->sceneSource ? obs_source_get_width(ctx->sceneSource) : 0;
+}
+
+static uint32_t playlink_source_height(void *data)
+{
+ auto *ctx = static_cast<PlayLinkSource *>(data);
+ return ctx && ctx->sceneSource ? obs_source_get_height(ctx->sceneSource) : 0;
+}
+
+static void playlink_source_render(void *data, gs_effect_t *)
+{
+ auto *ctx = static_cast<PlayLinkSource *>(data);
+ if (ctx && ctx->sceneSource) obs_source_video_render(ctx->sceneSource);
+}
+
+static void register_playlink_source()
+{
+ static obs_source_info info = {};
+ info.id = "nnnnn_srt_feed";
+ info.type = OBS_SOURCE_TYPE_INPUT;
+ info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO;
+ info.get_name = playlink_source_name;
+ info.create = playlink_source_create;
+ info.destroy = playlink_source_destroy;
+ info.get_width = playlink_source_width;
+ info.get_height = playlink_source_height;
+ info.video_render = playlink_source_render;
+ obs_register_source(&info);
 }
 
 static void build_dock()
@@ -182,6 +241,7 @@ static void build_dock()
 
 bool obs_module_load(void)
 {
+ register_playlink_source();
  build_dock();
  obs_frontend_add_event_callback([](enum obs_frontend_event e, void *) {
   if (e == OBS_FRONTEND_EVENT_FINISHED_LOADING && !g_dock) build_dock();
