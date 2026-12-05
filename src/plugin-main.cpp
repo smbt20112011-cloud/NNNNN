@@ -7,15 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
-#include <QAbstractItemView>
-#include <QApplication>
-#include <QContextMenuEvent>
-#include <QMouseEvent>
-#include <QEvent>
 #include <QMainWindow>
-#include <QPushButton>
-#include <QUrl>
-#include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -27,95 +19,14 @@ OBS_MODULE_USE_DEFAULT_LOCALE("NNNNN", "en-US")
 MODULE_EXPORT const char *obs_module_name(void) { return "PlayLink Server"; }
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "Private SRT receiver controlled from the PlayLink dock";
+	return "Independent SRT input source for OBS Studio";
 }
 
-static constexpr const char *SOURCE_ID = "nnnnn_srt_feed";
-static constexpr const char *SOURCE_NAME = "NNNNN SRT Caller Feed";
+static constexpr const char *SOURCE_ID = "playlink_srt_input";
+static constexpr const char *SOURCE_NAME = "PlayLink SRT";
+static constexpr const char *INTERNAL_NAME = "PlayLink SRT Internal Receiver";
 
 static QWidget *g_dock = nullptr;
-static QObject *g_sources_filter = nullptr;
-
-// Protect only the PlayLink media row. OBS delivers row mouse events to
-// QAbstractItemView::viewport(), not necessarily to the view itself.
-class PlayLinkSourcesProtectionFilter final : public QObject {
-	bool isPlayLinkRow(QAbstractItemView *view, const QPoint &position) const
-	{
-		if (!view)
-			return false;
-		const QModelIndex index = view->indexAt(position);
-		return index.isValid() &&
-		       index.data(Qt::DisplayRole).toString() == QString::fromUtf8(SOURCE_NAME);
-	}
-
-	QAbstractItemView *sourceView(QObject *watched) const
-	{
-		auto *view = qobject_cast<QAbstractItemView *>(watched);
-		if (view)
-			return view;
-		for (QObject *parent = watched ? watched->parent() : nullptr; parent;
-		     parent = parent->parent()) {
-			view = qobject_cast<QAbstractItemView *>(parent);
-			if (view)
-				return view;
-		}
-		return nullptr;
-	}
-
-	QPoint viewPosition(QObject *watched, QAbstractItemView *view,
-			    const QPoint &position) const
-	{
-		if (watched == view->viewport())
-			return position;
-		return view->viewport()->mapFrom(view, position);
-	}
-
-protected:
-	bool eventFilter(QObject *watched, QEvent *event) override
-	{
-		if (event->type() != QEvent::MouseButtonDblClick &&
-		    event->type() != QEvent::ContextMenu)
-			return QObject::eventFilter(watched, event);
-
-		auto *view = sourceView(watched);
-		if (!view)
-			return QObject::eventFilter(watched, event);
-
-		QPoint position;
-		if (event->type() == QEvent::MouseButtonDblClick) {
-			auto *mouse = static_cast<QMouseEvent *>(event);
-			if (mouse->button() != Qt::LeftButton)
-				return QObject::eventFilter(watched, event);
-			position = mouse->position().toPoint();
-		} else {
-			auto *context = static_cast<QContextMenuEvent *>(event);
-			position = context->pos();
-		}
-
-		if (isPlayLinkRow(view, viewPosition(watched, view, position))) {
-			event->accept();
-			blog(LOG_INFO, "[PlayLink] Properties access blocked for receiver source.");
-			return true;
-		}
-		return QObject::eventFilter(watched, event);
-	}
-};
-
-static void install_sources_double_click_filter()
-{
-	auto *window = static_cast<QWidget *>(obs_frontend_get_main_window());
-	if (!window || g_sources_filter)
-		return;
-
-	// OBS does not guarantee a stable objectName for the Sources view across
-	// versions/themes. Install at the QApplication level and identify the
-	// actual source-list row from the event target's parent chain instead.
-	auto *filter = new PlayLinkSourcesProtectionFilter();
-	filter->setParent(window);
-	qApp->installEventFilter(filter);
-	g_sources_filter = filter;
-	blog(LOG_INFO, "[PlayLink] Application-level PlayLink source properties protection installed.");
-}
 
 struct PlayLinkConfig {
 	QString ip;
@@ -161,15 +72,18 @@ static PlayLinkConfig read_config()
 	return config;
 }
 
-static QString make_srt_url(const PlayLinkConfig &config)
+static QString make_default_srt_url()
 {
+	const PlayLinkConfig config = read_config();
+	if (!config.valid)
+		return QString();
+
 	QUrl url;
 	url.setScheme("srt");
 	url.setHost(config.ip);
 	url.setPort(config.port.toInt());
 
 	QUrlQuery query;
-	// Match the working OBS FFmpeg Media Source SRT caller URL.
 	query.addQueryItem("mode", "caller");
 	query.addQueryItem("latency", QString::number(config.latency * 1000));
 	query.addQueryItem("streamid", config.key);
@@ -177,49 +91,83 @@ static QString make_srt_url(const PlayLinkConfig &config)
 	return url.toString(QUrl::FullyEncoded);
 }
 
-static obs_source_t *create_internal_receiver()
-{
-	// Use OBS Studio's built-in FFmpeg Media Source. VLC is not required.
-	if (!obs_source_get_display_name("ffmpeg_source")) {
-		blog(LOG_ERROR, "[PlayLink] OBS FFmpeg Media Source is unavailable.");
-		return nullptr;
-	}
-
-	const PlayLinkConfig config = read_config();
-	if (!config.valid) {
-		blog(LOG_ERROR, "[PlayLink] Receiver configuration is missing or invalid.");
-		return nullptr;
-	}
-
-	const QByteArray url = make_srt_url(config).toUtf8();
-	obs_data_t *settings = obs_data_create();
-	obs_data_set_string(settings, "input", url.constData());
-	obs_data_set_string(settings, "input_format", "mpegts");
-	obs_data_set_bool(settings, "is_local_file", false);
-	obs_data_set_bool(settings, "restart_on_activate", true);
-	obs_data_set_bool(settings, "hw_decode", false);
-	obs_data_set_bool(settings, "clear_on_media_end", false);
-	obs_data_set_bool(settings, "close_when_inactive", false);
-	obs_data_set_int(settings, "speed_percent", 100);
-	obs_data_set_int(settings, "reconnect_delay_sec", 2);
-	obs_data_set_int(settings, "buffering_mb", 2);
-
-	obs_source_t *receiver =
-		obs_source_create("ffmpeg_source", SOURCE_NAME, settings, nullptr);
-	obs_data_release(settings);
-	return receiver;
-}
-
 static const char *playlink_get_name(void *)
 {
 	return SOURCE_NAME;
 }
 
-static void *playlink_create(obs_data_t *, obs_source_t *source)
+static void playlink_get_defaults(obs_data_t *settings)
+{
+	const QByteArray default_url = make_default_srt_url().toUtf8();
+	obs_data_set_string(settings, "input", default_url.constData());
+	obs_data_set_string(settings, "input_format", "mpegts");
+	obs_data_set_int(settings, "buffering_mb", 2);
+	obs_data_set_int(settings, "reconnect_delay_sec", 2);
+	obs_data_set_bool(settings, "restart_on_activate", true);
+	obs_data_set_bool(settings, "hw_decode", false);
+	obs_data_set_bool(settings, "close_when_inactive", false);
+}
+
+static obs_properties_t *playlink_get_properties(void *)
+{
+	obs_properties_t *properties = obs_properties_create();
+	obs_properties_add_text(properties, "input", "SRT URL", OBS_TEXT_DEFAULT);
+	obs_properties_add_text(properties, "input_format", "Input format", OBS_TEXT_DEFAULT);
+	obs_properties_add_int(properties, "buffering_mb", "Network buffering (MB)", 1, 32, 1);
+	obs_properties_add_int(properties, "reconnect_delay_sec", "Reconnect delay (seconds)", 1, 30, 1);
+	obs_properties_add_bool(properties, "restart_on_activate", "Restart playback when source becomes active");
+	obs_properties_add_bool(properties, "hw_decode", "Use hardware decoding");
+	return properties;
+}
+
+static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *settings)
+{
+	if (!obs_source_get_display_name("ffmpeg_source")) {
+		blog(LOG_ERROR, "[PlayLink] OBS FFmpeg Media Source is unavailable.");
+		return nullptr;
+	}
+
+	const char *input = obs_data_get_string(settings, "input");
+	if (!input || !*input) {
+		blog(LOG_ERROR, "[PlayLink] SRT URL is empty. Open PlayLink SRT properties and enter the receiver URL.");
+		return nullptr;
+	}
+
+	obs_data_t *child_settings = obs_data_create();
+	obs_data_set_string(child_settings, "input", input);
+	obs_data_set_string(child_settings, "input_format", obs_data_get_string(settings, "input_format"));
+	obs_data_set_bool(child_settings, "is_local_file", false);
+	obs_data_set_bool(child_settings, "restart_on_activate",
+			  obs_data_get_bool(settings, "restart_on_activate"));
+	obs_data_set_bool(child_settings, "hw_decode", obs_data_get_bool(settings, "hw_decode"));
+	obs_data_set_bool(child_settings, "clear_on_media_end", false);
+	obs_data_set_bool(child_settings, "close_when_inactive", false);
+	obs_data_set_int(child_settings, "speed_percent", 100);
+	obs_data_set_int(child_settings, "reconnect_delay_sec",
+			 obs_data_get_int(settings, "reconnect_delay_sec"));
+	obs_data_set_int(child_settings, "buffering_mb", obs_data_get_int(settings, "buffering_mb"));
+
+	obs_source_t *receiver =
+		obs_source_create_private("ffmpeg_source", INTERNAL_NAME, child_settings, nullptr);
+	obs_data_release(child_settings);
+	UNUSED_PARAMETER(parent);
+	return receiver;
+}
+
+static void playlink_remove_child(PlayLinkSource *context)
+{
+	if (!context || !context->receiver)
+		return;
+	obs_source_remove_active_child(context->source, context->receiver);
+	obs_source_release(context->receiver);
+	context->receiver = nullptr;
+}
+
+static void *playlink_create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *context = new PlayLinkSource;
 	context->source = source;
-	context->receiver = create_internal_receiver();
+	context->receiver = create_internal_receiver(source, settings);
 	if (!context->receiver) {
 		delete context;
 		return nullptr;
@@ -233,8 +181,29 @@ static void *playlink_create(obs_data_t *, obs_source_t *source)
 	}
 
 	obs_source_set_audio_active(source, true);
-	blog(LOG_INFO, "[PlayLink] Hidden FFmpeg media receiver started.");
+	blog(LOG_INFO, "[PlayLink] Independent PlayLink SRT input created.");
 	return context;
+}
+
+static void playlink_update(void *data, obs_data_t *settings)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	if (!context)
+		return;
+
+	obs_source_t *replacement = create_internal_receiver(context->source, settings);
+	if (!replacement)
+		return;
+
+	if (!obs_source_add_active_child(context->source, replacement)) {
+		obs_source_release(replacement);
+		blog(LOG_ERROR, "[PlayLink] Could not activate updated FFmpeg receiver.");
+		return;
+	}
+
+	playlink_remove_child(context);
+	context->receiver = replacement;
+	blog(LOG_INFO, "[PlayLink] SRT receiver settings updated.");
 }
 
 static void playlink_destroy(void *data)
@@ -242,28 +211,28 @@ static void playlink_destroy(void *data)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return;
-	if (context->receiver) {
-		obs_source_remove_active_child(context->source, context->receiver);
-		obs_source_release(context->receiver);
-	}
+	playlink_remove_child(context);
 	delete context;
-	blog(LOG_INFO, "[PlayLink] Media source stopped.");
+	blog(LOG_INFO, "[PlayLink] Independent SRT input destroyed.");
 }
 
-// FFmpeg Media Source emits asynchronous frames. Forward those frames through
-// OBS's async-video API; it has no synchronous video_render callback.
-static void playlink_video_tick(void *data, float)
+static uint32_t playlink_width(void *data)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	if (!context || !context->receiver)
-		return;
+	return context && context->receiver ? obs_source_get_width(context->receiver) : 0;
+}
 
-	obs_source_frame *frame = obs_source_get_frame(context->receiver);
-	if (!frame)
-		return;
+static uint32_t playlink_height(void *data)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	return context && context->receiver ? obs_source_get_height(context->receiver) : 0;
+}
 
-	obs_source_output_video(context->source, frame);
-	obs_source_release_frame(context->receiver, frame);
+static void playlink_video_render(void *data, gs_effect_t *)
+{
+	auto *context = static_cast<PlayLinkSource *>(data);
+	if (context && context->receiver)
+		obs_source_video_render(context->receiver);
 }
 
 static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t callback,
@@ -303,9 +272,6 @@ static bool playlink_audio_render(void *data, uint64_t *ts_out,
 	return true;
 }
 
-// Expose OBS media controls on the wrapper while keeping the FFmpeg
-// receiver private. This makes PlayLink a controllable Media input, not
-// merely a source that borrows the Media icon.
 static void playlink_media_play_pause(void *data, bool pause)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
@@ -358,12 +324,17 @@ static void register_playlink_source()
 	static obs_source_info info = {};
 	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE |
-			    OBS_SOURCE_CONTROLLABLE_MEDIA | OBS_SOURCE_CAP_DONT_SHOW_PROPERTIES;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_COMPOSITE |
+			    OBS_SOURCE_CONTROLLABLE_MEDIA;
 	info.get_name = playlink_get_name;
 	info.create = playlink_create;
 	info.destroy = playlink_destroy;
-	info.video_tick = playlink_video_tick;
+	info.get_defaults = playlink_get_defaults;
+	info.get_properties = playlink_get_properties;
+	info.update = playlink_update;
+	info.get_width = playlink_width;
+	info.get_height = playlink_height;
+	info.video_render = playlink_video_render;
 	info.audio_render = playlink_audio_render;
 	info.enum_active_sources = playlink_enum_active_sources;
 	info.media_play_pause = playlink_media_play_pause;
@@ -375,58 +346,7 @@ static void register_playlink_source()
 	info.media_get_state = playlink_media_get_state;
 	info.icon_type = OBS_ICON_TYPE_MEDIA;
 	obs_register_source(&info);
-}
-
-static bool start_receiver()
-{
-	obs_source_t *existing = obs_get_source_by_name(SOURCE_NAME);
-	if (existing) {
-		obs_source_release(existing);
-		blog(LOG_WARNING, "[PlayLink] Media source already exists.");
-		return false;
-	}
-
-	obs_source_t *current = obs_frontend_get_current_scene();
-	if (!current) {
-		blog(LOG_ERROR, "[PlayLink] No active OBS scene.");
-		return false;
-	}
-
-	if (!obs_source_get_display_name("ffmpeg_source")) {
-		obs_source_release(current);
-		blog(LOG_ERROR, "[PlayLink] OBS FFmpeg Media Source is unavailable.");
-		return false;
-	}
-
-	obs_source_t *source = create_internal_receiver();
-	if (!source) {
-		obs_source_release(current);
-		blog(LOG_ERROR, "[PlayLink] Could not create the FFmpeg Media Source.");
-		return false;
-	}
-
-	obs_scene_t *scene = obs_scene_from_source(current);
-	obs_sceneitem_t *item = scene ? obs_scene_add(scene, source) : nullptr;
-	obs_source_release(source);
-	obs_source_release(current);
-	if (!item) {
-		blog(LOG_ERROR, "[PlayLink] Could not add FFmpeg Media Source to current scene.");
-		return false;
-	}
-
-	blog(LOG_INFO, "[PlayLink] Native FFmpeg Media Source added to Sources.");
-	return true;
-}
-static void stop_receiver()
-{
-	obs_source_t *source = obs_get_source_by_name(SOURCE_NAME);
-	if (!source) {
-		blog(LOG_INFO, "[PlayLink] No active receiver to stop.");
-		return;
-	}
-	obs_source_remove(source);
-	obs_source_release(source);
-	blog(LOG_INFO, "[PlayLink] Receiver source removed.");
+	blog(LOG_INFO, "[PlayLink] PlayLink SRT input source registered in OBS.");
 }
 
 static void build_dock()
@@ -442,47 +362,33 @@ static void build_dock()
 	g_dock->setObjectName("PlayLinkServerDock");
 	g_dock->setMinimumWidth(230);
 	auto *layout = new QVBoxLayout(g_dock);
-	auto *start = new QPushButton(QStringLiteral("استقبال البث"), g_dock);
-	auto *stop = new QPushButton(QStringLiteral("إيقاف البث"), g_dock);
-	auto *status = new QLabel(QStringLiteral("الحالة: جاهز"), g_dock);
-	status->setAlignment(Qt::AlignCenter);
-	layout->addWidget(start);
-	layout->addWidget(stop);
-	layout->addWidget(status);
+	auto *title = new QLabel(QStringLiteral("PlayLink Server"), g_dock);
+	auto *instruction = new QLabel(
+		QStringLiteral("لإضافة مدخل بث مستقل:\nافتح قائمة المصادر (+) واختر PlayLink SRT.\nأدخل رابط SRT في خصائص المصدر."),
+		g_dock);
+	instruction->setWordWrap(true);
+	layout->addWidget(title);
+	layout->addWidget(instruction);
 	layout->addStretch();
-
-	QObject::connect(start, &QPushButton::clicked, [status]() {
-		const bool ok = start_receiver();
-		status->setText(ok ? QStringLiteral("الحالة: يتم استقبال البث")
-				   : QStringLiteral("الحالة: تعذر بدء الاستقبال"));
-	});
-	QObject::connect(stop, &QPushButton::clicked, [status]() {
-		stop_receiver();
-		status->setText(QStringLiteral("الحالة: متوقف"));
-	});
-
 	obs_frontend_add_dock_by_id("playlink_server_dock", "PlayLink Server", g_dock);
 }
 
 bool obs_module_load(void)
 {
+	register_playlink_source();
 	obs_frontend_add_event_callback(
 		[](enum obs_frontend_event event, void *) {
-			if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
+			if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
 				build_dock();
-				install_sources_double_click_filter();
-			}
 		},
 		nullptr);
 	build_dock();
-	install_sources_double_click_filter();
-	blog(LOG_INFO, "[PlayLink] Dock controls, native FFmpeg Media Source, and targeted double-click protection registered.");
+	blog(LOG_INFO, "[PlayLink] Independent SRT source and dock loaded.");
 	return true;
 }
 
 void obs_module_unload(void)
 {
-	stop_receiver();
 	g_dock = nullptr;
 	blog(LOG_INFO, "[PlayLink] Module unloaded.");
 }
