@@ -82,6 +82,8 @@ static ConnectionConfig load_connection_config()
 
  if (!config.valid)
   blog(LOG_ERROR, "[NNNNN] config.json requires ip, port, key and latency_ms.");
+ else
+  blog(LOG_INFO, "[NNNNN] Connection configuration loaded successfully.");
 
  return config;
 }
@@ -111,9 +113,12 @@ static const char *srt_source_get_name(void *)
 
 static obs_properties_t *srt_source_get_properties(void *)
 {
- // Show a friendly alias in OBS without exposing the real SRT endpoint.
+ // Display a read-only URL alias. The real SRT address remains private.
  obs_properties_t *properties = obs_properties_create();
- obs_properties_add_text(properties, "url", "URL", OBS_TEXT_INFO);
+ obs_property_t *urlProperty =
+  obs_properties_add_text(properties, "url", "URL", OBS_TEXT_DEFAULT);
+ if (urlProperty)
+  obs_property_set_enabled(urlProperty, false);
  return properties;
 }
 
@@ -133,7 +138,6 @@ static void srt_source_apply_connection(SrtSourceData *data, bool active)
 
  obs_data_t *settings = obs_source_get_settings(data->decoder);
  obs_data_set_bool(settings, "is_local_file", false);
- obs_data_set_string(settings, "input_format", "mpegts");
  obs_data_set_int(settings, "reconnect_delay_sec", 3);
  obs_data_set_string(settings, "input", active ? callerUrl.toUtf8().constData() : "");
  obs_source_update(data->decoder, settings);
@@ -151,7 +155,7 @@ static void *srt_source_create(obs_data_t *settings, obs_source_t *source)
  obs_data_set_bool(decoderSettings, "looping", false);
  obs_data_set_bool(decoderSettings, "clear_on_media_end", false);
  obs_data_set_int(decoderSettings, "reconnect_delay_sec", 3);
- obs_data_set_string(decoderSettings, "input_format", "mpegts");
+ // Let FFmpeg probe the incoming transport stream format automatically.
 
  data->decoder = obs_source_create_private("ffmpeg_source", "NNNNN internal SRT decoder", decoderSettings);
  obs_data_release(decoderSettings);
@@ -316,12 +320,13 @@ static bool set_srt_source_active(bool active)
 
 static bool start_srt_source()
 {
+ // Put the parent source in the active scene first so its private FFmpeg child
+ // is active before the connection URL is applied.
+ if (!add_source_to_current_scene())
+  return false;
  if (!set_srt_source_active(true))
   return false;
- if (!add_source_to_current_scene()) {
-  set_srt_source_active(false);
-  return false;
- }
+ blog(LOG_INFO, "[NNNNN] PlayLink Server connection requested.");
  return true;
 }
 
