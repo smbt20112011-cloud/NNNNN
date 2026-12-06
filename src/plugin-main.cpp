@@ -164,6 +164,7 @@ static void playlink_get_defaults(obs_data_t *settings)
 
 static obs_properties_t *playlink_get_properties(void *)
 {
+	blog(LOG_INFO, "[PlayLink][trace] get_properties: begin");
 	// Reuse the properties page of OBS's own Media Source so that it looks
 	// and behaves exactly like the original one (same labels, language,
 	// sliders and tooltips).
@@ -182,6 +183,7 @@ static obs_properties_t *playlink_get_properties(void *)
 	if (obs_property_t *input = obs_properties_get(properties, "input"))
 		obs_property_set_enabled(input, false);
 
+	blog(LOG_INFO, "[PlayLink][trace] get_properties: end");
 	return properties;
 }
 
@@ -333,11 +335,14 @@ static void playlink_detach_receiver(PlayLinkSource *context)
 	}
 	if (!old)
 		return;
+	blog(LOG_INFO, "[PlayLink][trace] detach: begin");
 
 	// Removing the callback waits for a callback that is currently running,
 	// so after this call nothing can touch `context->source` anymore.
 	obs_source_remove_audio_capture_callback(old, playlink_receiver_audio, context);
+	blog(LOG_INFO, "[PlayLink][trace] detach: audio callback removed");
 	obs_source_remove_active_child(context->source, old);
+	blog(LOG_INFO, "[PlayLink][trace] detach: active child removed");
 
 	// Destroying an FFmpeg source joins its decode thread, which can block
 	// for a long time while an SRT connection attempt is still in progress.
@@ -352,9 +357,11 @@ static void playlink_detach_receiver(PlayLinkSource *context)
 
 static bool playlink_attach_receiver(PlayLinkSource *context, const ReceiverParams &params)
 {
+	blog(LOG_INFO, "[PlayLink][trace] attach: creating receiver");
 	obs_source_t *receiver = create_internal_receiver(params);
 	if (!receiver)
 		return false;
+	blog(LOG_INFO, "[PlayLink][trace] attach: receiver created");
 
 	// The receiver's own audio must not reach the mix a second time; its
 	// audio is delivered through the PlayLink source instead.
@@ -375,6 +382,7 @@ static bool playlink_attach_receiver(PlayLinkSource *context, const ReceiverPara
 	}
 	context->audio_blocks.store(0);
 	context->diag_reset.store(true);
+	blog(LOG_INFO, "[PlayLink][trace] attach: done");
 	return true;
 }
 
@@ -399,6 +407,7 @@ static void playlink_update(void *data, obs_data_t *settings)
 	if (!context)
 		return;
 
+	blog(LOG_INFO, "[PlayLink][trace] update: begin");
 	const ReceiverParams params = read_receiver_params(settings);
 	if (!params.valid)
 		return;
