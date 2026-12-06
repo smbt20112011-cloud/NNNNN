@@ -16,7 +16,9 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
 #include <mutex>
+#include <thread>
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("NNNNN", "en-US")
@@ -66,7 +68,7 @@ struct PlayLinkSource {
 
 	// Protects `receiver`: it is read from the graphics / audio threads and
 	// swapped from the UI thread.
-	std::recursive_mutex lock;
+	std::mutex lock;
 
 	// Diagnostics.
 	std::atomic<uint64_t> audio_blocks{0};
@@ -273,7 +275,7 @@ static void playlink_detach_receiver(PlayLinkSource *context)
 {
 	obs_source_t *old = nullptr;
 	{
-		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		std::lock_guard<std::mutex> guard(context->lock);
 		old = context->receiver;
 		context->receiver = nullptr;
 		context->signature.clear();
@@ -285,7 +287,16 @@ static void playlink_detach_receiver(PlayLinkSource *context)
 	// so after this call nothing can touch `context->source` anymore.
 	obs_source_remove_audio_capture_callback(old, playlink_receiver_audio, context);
 	obs_source_remove_active_child(context->source, old);
-	obs_source_release(old);
+
+	// Destroying an FFmpeg source joins its decode thread, which can block
+	// for a long time while an SRT connection attempt is still in progress.
+	// Never do that on the UI / graphics thread (it freezes OBS), so the
+	// final release happens on a worker thread after a short grace period
+	// that lets other threads finish with the pointer.
+	std::thread([old]() {
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		obs_source_release(old);
+	}).detach();
 }
 
 static bool playlink_attach_receiver(PlayLinkSource *context, const ReceiverParams &params)
@@ -307,7 +318,7 @@ static bool playlink_attach_receiver(PlayLinkSource *context, const ReceiverPara
 	}
 
 	{
-		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		std::lock_guard<std::mutex> guard(context->lock);
 		context->receiver = receiver;
 		context->signature = params.signature;
 	}
@@ -346,7 +357,7 @@ static void playlink_update(void *data, obs_data_t *settings)
 		// change. Re-creating the receiver each time drops the SRT
 		// session and restarts audio/video timing, so keep it when the
 		// effective configuration did not change.
-		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		std::lock_guard<std::mutex> guard(context->lock);
 		if (context->receiver && context->signature == params.signature)
 			return;
 	}
@@ -373,7 +384,7 @@ static uint32_t playlink_width(void *data)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return 0;
-	std::lock_guard<std::recursive_mutex> guard(context->lock);
+	std::lock_guard<std::mutex> guard(context->lock);
 	return context->receiver ? obs_source_get_width(context->receiver) : 0;
 }
 
@@ -382,7 +393,7 @@ static uint32_t playlink_height(void *data)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return 0;
-	std::lock_guard<std::recursive_mutex> guard(context->lock);
+	std::lock_guard<std::mutex> guard(context->lock);
 	return context->receiver ? obs_source_get_height(context->receiver) : 0;
 }
 
@@ -391,7 +402,7 @@ static void playlink_video_render(void *data, gs_effect_t *)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return;
-	std::lock_guard<std::recursive_mutex> guard(context->lock);
+	std::lock_guard<std::mutex> guard(context->lock);
 	if (context->receiver)
 		obs_source_video_render(context->receiver);
 }
@@ -401,9 +412,15 @@ static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t call
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return;
-	std::lock_guard<std::recursive_mutex> guard(context->lock);
-	if (context->receiver)
-		callback(context->source, context->receiver, param);
+	// No lock here: the callback re-enters OBS and must not run under our
+	// mutex. The receiver is released only after a grace period (see detach).
+	obs_source_t *receiver = nullptr;
+	{
+		std::lock_guard<std::mutex> guard(context->lock);
+		receiver = context->receiver;
+	}
+	if (receiver)
+		callback(context->source, receiver, param);
 }
 
 static void playlink_video_tick(void *data, float seconds)
@@ -423,7 +440,7 @@ static void playlink_video_tick(void *data, float seconds)
 	obs_source_t *receiver = nullptr;
 	uint32_t width = 0;
 	{
-		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		std::lock_guard<std::mutex> guard(context->lock);
 		receiver = context->receiver;
 		width = receiver ? obs_source_get_width(receiver) : 0;
 	}
