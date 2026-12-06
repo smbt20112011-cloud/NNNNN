@@ -258,25 +258,37 @@ static bool playlink_audio_render(void *data, uint64_t *ts_out,
 				  uint32_t mixers, size_t channels, size_t sample_rate)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	if (!context || !context->receiver || obs_source_audio_pending(context->receiver))
+	if (!context || !context->receiver)
 		return false;
 
-	const uint64_t timestamp = obs_source_get_audio_timestamp(context->receiver);
+	obs_source_t *receiver = context->receiver;
+	if (obs_source_audio_pending(receiver))
+		return false;
+
+	const uint64_t timestamp = obs_source_get_audio_timestamp(receiver);
 	if (!timestamp)
 		return false;
 
 	struct obs_source_audio_mix child_audio {};
-	obs_source_get_audio_mix(context->receiver, &child_audio);
+	obs_source_get_audio_mix(receiver, &child_audio);
+
+	// Follow OBS scene mixing semantics: align the child block to its
+	// timestamp and ADD samples into the composite output (never overwrite).
 	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; ++mix) {
 		if ((mixers & (1U << mix)) == 0)
 			continue;
+
 		for (size_t channel = 0; channel < channels; ++channel) {
 			float *output = audio_output->output[mix].data[channel];
 			float *input = child_audio.output[mix].data[channel];
-			if (output && input)
-				std::memcpy(output, input, AUDIO_OUTPUT_FRAMES * sizeof(float));
+			if (!output || !input)
+				continue;
+
+			for (size_t frame = 0; frame < AUDIO_OUTPUT_FRAMES; ++frame)
+				output[frame] += input[frame];
 		}
 	}
+
 	*ts_out = timestamp;
 	UNUSED_PARAMETER(sample_rate);
 	return true;
