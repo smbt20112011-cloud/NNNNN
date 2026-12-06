@@ -45,7 +45,7 @@ struct PlayLinkConfig {
 	QString port;
 	QString key;
 	QString ffmpeg_options; // optional, e.g. "analyzeduration=10000000 probesize=10000000"
-	int latency = 2850;
+	int latency = 0; // must come from config.json (latency_ms)
 	bool valid = false;
 };
 
@@ -53,7 +53,7 @@ struct ReceiverParams {
 	QByteArray input;
 	QByteArray input_format;
 	QByteArray ffmpeg_options;
-	int buffering_mb = 2;
+	int buffering_mb = 0;
 	int reconnect_delay_sec = 2;
 	bool restart_on_activate = true;
 	bool hw_decode = false;
@@ -99,7 +99,7 @@ static PlayLinkConfig read_config()
 	config.port = object.value("port").toString().trimmed();
 	config.key = object.value("key").toString().trimmed();
 	config.ffmpeg_options = object.value("ffmpeg_options").toString().trimmed();
-	config.latency = object.value("latency_ms").toInt(2850);
+	config.latency = object.value("latency_ms").toInt(0);
 
 	bool port_ok = false;
 	const int port_number = config.port.toInt(&port_ok);
@@ -137,7 +137,7 @@ static void playlink_get_defaults(obs_data_t *settings)
 {
 	obs_data_set_string(settings, "connection_profile", "playlink_server");
 	obs_data_set_string(settings, "input_format", "mpegts");
-	obs_data_set_int(settings, "buffering_mb", 2);
+	obs_data_set_int(settings, "buffering_mb", 0);
 	obs_data_set_int(settings, "reconnect_delay_sec", 2);
 	obs_data_set_bool(settings, "restart_on_activate", true);
 	obs_data_set_bool(settings, "hw_decode", false);
@@ -173,12 +173,11 @@ static ReceiverParams read_receiver_params(obs_data_t *settings)
 
 	const char *input_format = obs_data_get_string(settings, "input_format");
 	const int reconnect_delay = (int)obs_data_get_int(settings, "reconnect_delay_sec");
-	const int buffering = (int)obs_data_get_int(settings, "buffering_mb");
 
 	params.input = srt_url.toUtf8();
 	params.input_format = (input_format && *input_format) ? input_format : "mpegts";
 	params.ffmpeg_options = config.ffmpeg_options.toUtf8();
-	params.buffering_mb = buffering > 0 ? buffering : 2;
+	params.buffering_mb = 0; // network buffering disabled (always 0 MB)
 	params.reconnect_delay_sec = reconnect_delay > 0 ? reconnect_delay : 2;
 	params.restart_on_activate = obs_data_get_bool(settings, "restart_on_activate");
 	params.hw_decode = obs_data_get_bool(settings, "hw_decode");
