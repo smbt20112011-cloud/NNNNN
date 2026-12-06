@@ -13,7 +13,10 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <atomic>
+#include <cstdint>
 #include <cstring>
+#include <mutex>
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("NNNNN", "en-US")
@@ -28,19 +31,48 @@ static constexpr const char *SOURCE_ID = "playlink_srt_input";
 static constexpr const char *SOURCE_NAME = "PlayLink SRT";
 static constexpr const char *INTERNAL_NAME = "PlayLink SRT Internal Receiver";
 
+// If video is arriving but no audio block has been received for this long,
+// a warning is written to the OBS log (helps to tell "sender has no audio
+// track" apart from "audio is received but not routed").
+static constexpr float NO_AUDIO_WARNING_SECONDS = 10.0f;
+
 static QWidget *g_dock = nullptr;
 
 struct PlayLinkConfig {
 	QString ip;
 	QString port;
 	QString key;
+	QString ffmpeg_options; // optional, e.g. "analyzeduration=10000000 probesize=10000000"
 	int latency = 2850;
 	bool valid = false;
 };
 
+struct ReceiverParams {
+	QByteArray input;
+	QByteArray input_format;
+	QByteArray ffmpeg_options;
+	int buffering_mb = 2;
+	int reconnect_delay_sec = 2;
+	bool restart_on_activate = true;
+	bool hw_decode = false;
+	QString signature; // identifies the effective receiver configuration
+	bool valid = false;
+};
+
 struct PlayLinkSource {
-	obs_source_t *source = nullptr;
-	obs_source_t *receiver = nullptr;
+	obs_source_t *source = nullptr;   // the visible PlayLink source (video + audio)
+	obs_source_t *receiver = nullptr; // private OBS FFmpeg Media Source
+	QString signature;
+
+	// Protects `receiver`: it is read from the graphics / audio threads and
+	// swapped from the UI thread.
+	std::recursive_mutex lock;
+
+	// Diagnostics.
+	std::atomic<uint64_t> audio_blocks{0};
+	std::atomic<bool> diag_reset{true};
+	float seconds_waiting_for_audio = 0.0f; // touched only by the tick thread
+	bool warned_no_audio = false;           // touched only by the tick thread
 };
 
 static PlayLinkConfig read_config()
@@ -64,6 +96,7 @@ static PlayLinkConfig read_config()
 	config.ip = object.value("ip").toString().trimmed();
 	config.port = object.value("port").toString().trimmed();
 	config.key = object.value("key").toString().trimmed();
+	config.ffmpeg_options = object.value("ffmpeg_options").toString().trimmed();
 	config.latency = object.value("latency_ms").toInt(2850);
 
 	bool port_ok = false;
@@ -74,9 +107,8 @@ static PlayLinkConfig read_config()
 	return config;
 }
 
-static QString make_default_srt_url()
+static QString make_srt_url(const PlayLinkConfig &config)
 {
-	const PlayLinkConfig config = read_config();
 	if (!config.valid)
 		return QString();
 
@@ -87,6 +119,7 @@ static QString make_default_srt_url()
 
 	QUrlQuery query;
 	query.addQueryItem("mode", "caller");
+	// FFmpeg's libsrt expects the latency option in microseconds.
 	query.addQueryItem("latency", QString::number(config.latency * 1000));
 	query.addQueryItem("streamid", config.key);
 	url.setQuery(query);
@@ -119,78 +152,181 @@ static obs_properties_t *playlink_get_properties(void *)
 	return properties;
 }
 
-static obs_source_t *create_internal_receiver(obs_source_t *parent, obs_data_t *settings)
+static ReceiverParams read_receiver_params(obs_data_t *settings)
+{
+	ReceiverParams params;
+
+	const char *profile = obs_data_get_string(settings, "connection_profile");
+	if (!profile || strcmp(profile, "playlink_server") != 0) {
+		blog(LOG_ERROR, "[PlayLink] Select the PlayLink Server connection profile.");
+		return params;
+	}
+
+	const PlayLinkConfig config = read_config();
+	const QString srt_url = make_srt_url(config);
+	if (srt_url.isEmpty()) {
+		blog(LOG_ERROR, "[PlayLink] PlayLink Server configuration is missing or invalid.");
+		return params;
+	}
+
+	const char *input_format = obs_data_get_string(settings, "input_format");
+	const int reconnect_delay = (int)obs_data_get_int(settings, "reconnect_delay_sec");
+	const int buffering = (int)obs_data_get_int(settings, "buffering_mb");
+
+	params.input = srt_url.toUtf8();
+	params.input_format = (input_format && *input_format) ? input_format : "mpegts";
+	params.ffmpeg_options = config.ffmpeg_options.toUtf8();
+	params.buffering_mb = buffering > 0 ? buffering : 2;
+	params.reconnect_delay_sec = reconnect_delay > 0 ? reconnect_delay : 2;
+	params.restart_on_activate = obs_data_get_bool(settings, "restart_on_activate");
+	params.hw_decode = obs_data_get_bool(settings, "hw_decode");
+
+	params.signature = QString::fromUtf8(params.input) + QLatin1Char('\n') +
+			   QString::fromUtf8(params.input_format) + QLatin1Char('\n') +
+			   QString::fromUtf8(params.ffmpeg_options) + QLatin1Char('\n') +
+			   QString::number(params.buffering_mb) + QLatin1Char('\n') +
+			   QString::number(params.reconnect_delay_sec) + QLatin1Char('\n') +
+			   QString::number((int)params.restart_on_activate) + QLatin1Char('\n') +
+			   QString::number((int)params.hw_decode);
+	params.valid = true;
+	return params;
+}
+
+static obs_source_t *create_internal_receiver(const ReceiverParams &params)
 {
 	if (!obs_source_get_display_name("ffmpeg_source")) {
 		blog(LOG_ERROR, "[PlayLink] OBS FFmpeg Media Source is unavailable.");
 		return nullptr;
 	}
 
-	const char *profile = obs_data_get_string(settings, "connection_profile");
-	if (!profile || strcmp(profile, "playlink_server") != 0) {
-		blog(LOG_ERROR, "[PlayLink] Select the PlayLink Server connection profile.");
-		return nullptr;
-	}
-
-	const QString srt_url = make_default_srt_url();
-	if (srt_url.isEmpty()) {
-		blog(LOG_ERROR, "[PlayLink] PlayLink Server configuration is missing or invalid.");
-		return nullptr;
-	}
-
-	const QByteArray input = srt_url.toUtf8();
 	obs_data_t *child_settings = obs_data_create();
-	obs_data_set_string(child_settings, "input", input.constData());
-const char *input_format = obs_data_get_string(settings, "input_format");
-	obs_data_set_string(child_settings, "input_format",
-			    input_format && *input_format ? input_format : "mpegts");
+	obs_data_set_string(child_settings, "input", params.input.constData());
+	obs_data_set_string(child_settings, "input_format", params.input_format.constData());
+	if (!params.ffmpeg_options.isEmpty())
+		obs_data_set_string(child_settings, "ffmpeg_options", params.ffmpeg_options.constData());
 	obs_data_set_bool(child_settings, "is_local_file", false);
-	obs_data_set_bool(child_settings, "restart_on_activate",
-			  obs_data_get_bool(settings, "restart_on_activate"));
-	obs_data_set_bool(child_settings, "hw_decode", obs_data_get_bool(settings, "hw_decode"));
+	obs_data_set_bool(child_settings, "restart_on_activate", params.restart_on_activate);
+	obs_data_set_bool(child_settings, "hw_decode", params.hw_decode);
 	obs_data_set_bool(child_settings, "clear_on_media_end", false);
 	obs_data_set_bool(child_settings, "close_when_inactive", false);
 	obs_data_set_int(child_settings, "speed_percent", 100);
-	const int reconnect_delay = (int)obs_data_get_int(settings, "reconnect_delay_sec");
-	const int buffering = (int)obs_data_get_int(settings, "buffering_mb");
-	obs_data_set_int(child_settings, "reconnect_delay_sec",
-			 reconnect_delay > 0 ? reconnect_delay : 2);
-	obs_data_set_int(child_settings, "buffering_mb", buffering > 0 ? buffering : 2);
+	obs_data_set_int(child_settings, "reconnect_delay_sec", params.reconnect_delay_sec);
+	obs_data_set_int(child_settings, "buffering_mb", params.buffering_mb);
 
 	obs_source_t *receiver =
 		obs_source_create_private("ffmpeg_source", INTERNAL_NAME, child_settings);
 	obs_data_release(child_settings);
-	UNUSED_PARAMETER(parent);
 	return receiver;
 }
 
-static void playlink_remove_child(PlayLinkSource *context)
+/*
+ * Audio path.
+ *
+ * The previous implementation exposed PlayLink as a video-only "composite"
+ * source and mixed the child's audio by hand in audio_render(). Such a source
+ * has no OBS_SOURCE_AUDIO flag, so OBS does not treat it as an audio source at
+ * all: it never appears in the Audio Mixer, has no volume/mute/track/sync
+ * offset/monitoring controls, and its audio cannot be heard or checked in OBS.
+ *
+ * Now PlayLink is a regular audio+video source. The private FFmpeg receiver
+ * decodes the SRT/MPEG-TS stream; every audio block it produces is forwarded
+ * here, with its ORIGINAL timestamp, to obs_source_output_audio() of the
+ * PlayLink source. The video of the same stream is rendered from the same
+ * receiver, so both use the same clock and stay in sync. OBS then handles
+ * resampling, buffering, tracks, monitoring and the sync offset as for any
+ * other source.
+ *
+ * This callback runs on the FFmpeg decode thread.
+ */
+static void playlink_receiver_audio(void *param, obs_source_t *, const struct audio_data *audio,
+				    bool)
 {
-	if (!context || !context->receiver)
+	auto *context = static_cast<PlayLinkSource *>(param);
+	if (!context || !context->source || !audio || audio->frames == 0 || !audio->data[0])
 		return;
-	obs_source_remove_active_child(context->source, context->receiver);
-	obs_source_release(context->receiver);
-	context->receiver = nullptr;
+
+	struct obs_audio_info oai {};
+	if (!obs_get_audio_info(&oai))
+		return;
+
+	const size_t channels = get_audio_channels(oai.speakers);
+
+	struct obs_source_audio out {};
+	for (size_t i = 0; i < channels && i < MAX_AV_PLANES; ++i)
+		out.data[i] = audio->data[i];
+	out.frames = audio->frames;
+	out.speakers = oai.speakers;
+	out.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	out.samples_per_sec = oai.samples_per_sec;
+	out.timestamp = audio->timestamp;
+
+	obs_source_output_audio(context->source, &out);
+
+	if (context->audio_blocks.fetch_add(1) == 0) {
+		blog(LOG_INFO,
+		     "[PlayLink] Audio is arriving from the SRT stream (%u frames/block, %u Hz, %u channels).",
+		     (unsigned)audio->frames, (unsigned)oai.samples_per_sec, (unsigned)channels);
+	}
+}
+
+static void playlink_detach_receiver(PlayLinkSource *context)
+{
+	obs_source_t *old = nullptr;
+	{
+		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		old = context->receiver;
+		context->receiver = nullptr;
+		context->signature.clear();
+	}
+	if (!old)
+		return;
+
+	// Removing the callback waits for a callback that is currently running,
+	// so after this call nothing can touch `context->source` anymore.
+	obs_source_remove_audio_capture_callback(old, playlink_receiver_audio, context);
+	obs_source_remove_active_child(context->source, old);
+	obs_source_release(old);
+}
+
+static bool playlink_attach_receiver(PlayLinkSource *context, const ReceiverParams &params)
+{
+	obs_source_t *receiver = create_internal_receiver(params);
+	if (!receiver)
+		return false;
+
+	// The receiver's own audio must not reach the mix a second time; its
+	// audio is delivered through the PlayLink source instead.
+	obs_source_set_audio_mixers(receiver, 0);
+	obs_source_add_audio_capture_callback(receiver, playlink_receiver_audio, context);
+
+	if (!obs_source_add_active_child(context->source, receiver)) {
+		obs_source_remove_audio_capture_callback(receiver, playlink_receiver_audio, context);
+		obs_source_release(receiver);
+		blog(LOG_ERROR, "[PlayLink] Could not activate the internal FFmpeg receiver.");
+		return false;
+	}
+
+	{
+		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		context->receiver = receiver;
+		context->signature = params.signature;
+	}
+	context->audio_blocks.store(0);
+	context->diag_reset.store(true);
+	return true;
 }
 
 static void *playlink_create(obs_data_t *settings, obs_source_t *source)
 {
 	auto *context = new PlayLinkSource;
 	context->source = source;
-	context->receiver = create_internal_receiver(source, settings);
-	if (!context->receiver) {
+
+	const ReceiverParams params = read_receiver_params(settings);
+	if (!params.valid || !playlink_attach_receiver(context, params)) {
 		delete context;
 		return nullptr;
 	}
 
-	if (!obs_source_add_active_child(source, context->receiver)) {
-		obs_source_release(context->receiver);
-		delete context;
-		blog(LOG_ERROR, "[PlayLink] Could not activate the internal FFmpeg receiver.");
-		return nullptr;
-	}
-
-	obs_source_set_audio_active(source, true);
 	blog(LOG_INFO, "[PlayLink] Independent PlayLink SRT input created.");
 	return context;
 }
@@ -201,19 +337,25 @@ static void playlink_update(void *data, obs_data_t *settings)
 	if (!context)
 		return;
 
-	obs_source_t *replacement = create_internal_receiver(context->source, settings);
-	if (!replacement)
+	const ReceiverParams params = read_receiver_params(settings);
+	if (!params.valid)
 		return;
 
-	if (!obs_source_add_active_child(context->source, replacement)) {
-		obs_source_release(replacement);
-		blog(LOG_ERROR, "[PlayLink] Could not activate updated FFmpeg receiver.");
-		return;
+	{
+		// OBS calls update() right after create() and on every property
+		// change. Re-creating the receiver each time drops the SRT
+		// session and restarts audio/video timing, so keep it when the
+		// effective configuration did not change.
+		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		if (context->receiver && context->signature == params.signature)
+			return;
 	}
 
-	playlink_remove_child(context);
-	context->receiver = replacement;
-	blog(LOG_INFO, "[PlayLink] SRT receiver settings updated.");
+	// Release the old receiver BEFORE creating the new one so that two SRT
+	// sessions with the same stream id are never open at the same time.
+	playlink_detach_receiver(context);
+	if (playlink_attach_receiver(context, params))
+		blog(LOG_INFO, "[PlayLink] SRT receiver settings updated.");
 }
 
 static void playlink_destroy(void *data)
@@ -221,7 +363,7 @@ static void playlink_destroy(void *data)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return;
-	playlink_remove_child(context);
+	playlink_detach_receiver(context);
 	delete context;
 	blog(LOG_INFO, "[PlayLink] Independent SRT input destroyed.");
 }
@@ -229,69 +371,78 @@ static void playlink_destroy(void *data)
 static uint32_t playlink_width(void *data)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	return context && context->receiver ? obs_source_get_width(context->receiver) : 0;
+	if (!context)
+		return 0;
+	std::lock_guard<std::recursive_mutex> guard(context->lock);
+	return context->receiver ? obs_source_get_width(context->receiver) : 0;
 }
 
 static uint32_t playlink_height(void *data)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	return context && context->receiver ? obs_source_get_height(context->receiver) : 0;
+	if (!context)
+		return 0;
+	std::lock_guard<std::recursive_mutex> guard(context->lock);
+	return context->receiver ? obs_source_get_height(context->receiver) : 0;
 }
 
 static void playlink_video_render(void *data, gs_effect_t *)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	if (context && context->receiver)
+	if (!context)
+		return;
+	std::lock_guard<std::recursive_mutex> guard(context->lock);
+	if (context->receiver)
 		obs_source_video_render(context->receiver);
 }
 
-static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t callback,
-					 void *param)
+static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t callback, void *param)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	if (context && context->receiver)
+	if (!context)
+		return;
+	std::lock_guard<std::recursive_mutex> guard(context->lock);
+	if (context->receiver)
 		callback(context->source, context->receiver, param);
 }
 
-static bool playlink_audio_render(void *data, uint64_t *ts_out,
-				  struct obs_source_audio_mix *audio_output,
-				  uint32_t mixers, size_t channels, size_t sample_rate)
+static void playlink_video_tick(void *data, float seconds)
 {
 	auto *context = static_cast<PlayLinkSource *>(data);
-	if (!context || !context->receiver)
-		return false;
+	if (!context)
+		return;
 
-	obs_source_t *receiver = context->receiver;
-	if (obs_source_audio_pending(receiver))
-		return false;
-
-	const uint64_t timestamp = obs_source_get_audio_timestamp(receiver);
-	if (!timestamp)
-		return false;
-
-	struct obs_source_audio_mix child_audio {};
-	obs_source_get_audio_mix(receiver, &child_audio);
-
-	// Follow OBS scene mixing semantics: align the child block to its
-	// timestamp and ADD samples into the composite output (never overwrite).
-	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; ++mix) {
-		if ((mixers & (1U << mix)) == 0)
-			continue;
-
-		for (size_t channel = 0; channel < channels; ++channel) {
-			float *output = audio_output->output[mix].data[channel];
-			float *input = child_audio.output[mix].data[channel];
-			if (!output || !input)
-				continue;
-
-			for (size_t frame = 0; frame < AUDIO_OUTPUT_FRAMES; ++frame)
-				output[frame] += input[frame];
-		}
+	if (context->diag_reset.exchange(false)) {
+		context->seconds_waiting_for_audio = 0.0f;
+		context->warned_no_audio = false;
 	}
 
-	*ts_out = timestamp;
-	UNUSED_PARAMETER(sample_rate);
-	return true;
+	if (context->warned_no_audio || context->audio_blocks.load() > 0)
+		return;
+
+	obs_source_t *receiver = nullptr;
+	uint32_t width = 0;
+	{
+		std::lock_guard<std::recursive_mutex> guard(context->lock);
+		receiver = context->receiver;
+		width = receiver ? obs_source_get_width(receiver) : 0;
+	}
+
+	if (width == 0) {
+		// No video yet: still connecting.
+		context->seconds_waiting_for_audio = 0.0f;
+		return;
+	}
+
+	context->seconds_waiting_for_audio += seconds;
+	if (context->seconds_waiting_for_audio >= NO_AUDIO_WARNING_SECONDS) {
+		context->warned_no_audio = true;
+		blog(LOG_WARNING,
+		     "[PlayLink] Video is arriving but no audio has been received for %d seconds. "
+		     "Check that the sender includes an audio track (AAC / Opus / MP3) in the "
+		     "MPEG-TS stream.",
+		     (int)NO_AUDIO_WARNING_SECONDS);
+	}
 }
 
 static void register_playlink_source()
@@ -299,9 +450,12 @@ static void register_playlink_source()
 	static obs_source_info info = {};
 	info.id = SOURCE_ID;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	// Composite sources render child audio through audio_render; OBS_SOURCE_AUDIO
-	// must not be combined with OBS_SOURCE_COMPOSITE.
-	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_COMPOSITE;
+	// OBS_SOURCE_AUDIO makes PlayLink a real audio source: it shows up in the
+	// Audio Mixer and supports volume, mute, tracks, monitoring and sync
+	// offset. The audio itself is fed with obs_source_output_audio().
+	// OBS_SOURCE_DO_NOT_DUPLICATE avoids opening a second SRT session with the
+	// same stream id when a scene is duplicated.
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE;
 	info.get_name = playlink_get_name;
 	info.create = playlink_create;
 	info.destroy = playlink_destroy;
@@ -311,7 +465,7 @@ static void register_playlink_source()
 	info.get_width = playlink_width;
 	info.get_height = playlink_height;
 	info.video_render = playlink_video_render;
-	info.audio_render = playlink_audio_render;
+	info.video_tick = playlink_video_tick;
 	info.enum_active_sources = playlink_enum_active_sources;
 	info.icon_type = OBS_ICON_TYPE_MEDIA;
 	obs_register_source(&info);
