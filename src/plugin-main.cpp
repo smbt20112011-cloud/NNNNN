@@ -13,6 +13,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <initializer_list>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -53,10 +54,15 @@ struct ReceiverParams {
 	QByteArray input;
 	QByteArray input_format;
 	QByteArray ffmpeg_options;
-	int buffering_mb = 0;
+	int buffering_mb = 2;
 	int reconnect_delay_sec = 2;
 	bool restart_on_activate = true;
 	bool hw_decode = false;
+	bool clear_on_media_end = false;
+	bool close_when_inactive = false;
+	int color_range = 0;
+	bool linear_alpha = false;
+	bool seekable = false;
 	QString signature; // identifies the effective receiver configuration
 	bool valid = false;
 };
@@ -106,6 +112,10 @@ static PlayLinkConfig read_config()
 	config.valid = !config.ip.isEmpty() && port_ok && port_number > 0 &&
 		       port_number <= 65535 && !config.key.isEmpty() &&
 		       config.latency >= 20 && config.latency <= 8000;
+	if (config.latency < 20 || config.latency > 8000)
+		blog(LOG_ERROR,
+		     "[PlayLink] latency_ms in config.json is missing or out of range (%d). It must be between 20 and 8000.",
+		     config.latency);
 	return config;
 }
 
@@ -135,34 +145,49 @@ static const char *playlink_get_name(void *)
 
 static void playlink_get_defaults(obs_data_t *settings)
 {
-	obs_data_set_string(settings, "connection_profile", "playlink_server");
+	// Display-only text shown (disabled) in place of the server link. The
+	// real SRT URL comes from config.json and is never stored in the scene.
+	obs_data_set_string(settings, "input", "PlayLink Server");
+	obs_data_set_bool(settings, "is_local_file", false);
 	obs_data_set_string(settings, "input_format", "mpegts");
-	obs_data_set_int(settings, "buffering_mb", 0);
+	obs_data_set_int(settings, "buffering_mb", 2);
 	obs_data_set_int(settings, "reconnect_delay_sec", 2);
 	obs_data_set_bool(settings, "restart_on_activate", true);
 	obs_data_set_bool(settings, "hw_decode", false);
+	obs_data_set_bool(settings, "clear_on_media_end", false);
 	obs_data_set_bool(settings, "close_when_inactive", false);
+	obs_data_set_int(settings, "color_range", 0);
+	obs_data_set_bool(settings, "linear_alpha", false);
+	obs_data_set_bool(settings, "seekable", false);
+	obs_data_set_string(settings, "ffmpeg_options", "");
 }
 
 static obs_properties_t *playlink_get_properties(void *)
 {
-	obs_properties_t *properties = obs_properties_create();
-	obs_property_t *profile = obs_properties_add_list(
-		properties, "connection_profile", "Connection profile",
-		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(profile, "PlayLink Server", "playlink_server");
+	// Reuse the properties page of OBS's own Media Source so that it looks
+	// and behaves exactly like the original one (same labels, language,
+	// sliders and tooltips).
+	obs_properties_t *properties = obs_get_source_properties("ffmpeg_source");
+	if (!properties)
+		return obs_properties_create();
+
+	// Local-file options make no sense for a server stream.
+	for (const char *name : {"is_local_file", "local_file", "looping", "speed_percent"}) {
+		if (obs_property_t *prop = obs_properties_get(properties, name))
+			obs_property_set_visible(prop, false);
+	}
+
+	// The server link stays in the same place but is locked: it only shows
+	// "PlayLink Server" and the real address is read from config.json.
+	if (obs_property_t *input = obs_properties_get(properties, "input"))
+		obs_property_set_enabled(input, false);
+
 	return properties;
 }
 
 static ReceiverParams read_receiver_params(obs_data_t *settings)
 {
 	ReceiverParams params;
-
-	const char *profile = obs_data_get_string(settings, "connection_profile");
-	if (!profile || strcmp(profile, "playlink_server") != 0) {
-		blog(LOG_ERROR, "[PlayLink] Select the PlayLink Server connection profile.");
-		return params;
-	}
 
 	const PlayLinkConfig config = read_config();
 	const QString srt_url = make_srt_url(config);
@@ -173,14 +198,31 @@ static ReceiverParams read_receiver_params(obs_data_t *settings)
 
 	const char *input_format = obs_data_get_string(settings, "input_format");
 	const int reconnect_delay = (int)obs_data_get_int(settings, "reconnect_delay_sec");
+	const int buffering = (int)obs_data_get_int(settings, "buffering_mb");
+
+	// FFmpeg options: the hidden ones from config.json first, then the ones
+	// the user typed in the properties page.
+	QByteArray options = config.ffmpeg_options.toUtf8();
+	const QByteArray user_options =
+		QByteArray(obs_data_get_string(settings, "ffmpeg_options")).trimmed();
+	if (!user_options.isEmpty()) {
+		if (!options.isEmpty())
+			options += ' ';
+		options += user_options;
+	}
 
 	params.input = srt_url.toUtf8();
 	params.input_format = (input_format && *input_format) ? input_format : "mpegts";
-	params.ffmpeg_options = config.ffmpeg_options.toUtf8();
-	params.buffering_mb = 0; // network buffering disabled (always 0 MB)
+	params.ffmpeg_options = options;
+	params.buffering_mb = buffering > 0 ? buffering : 2;
 	params.reconnect_delay_sec = reconnect_delay > 0 ? reconnect_delay : 2;
 	params.restart_on_activate = obs_data_get_bool(settings, "restart_on_activate");
 	params.hw_decode = obs_data_get_bool(settings, "hw_decode");
+	params.clear_on_media_end = obs_data_get_bool(settings, "clear_on_media_end");
+	params.close_when_inactive = obs_data_get_bool(settings, "close_when_inactive");
+	params.color_range = (int)obs_data_get_int(settings, "color_range");
+	params.linear_alpha = obs_data_get_bool(settings, "linear_alpha");
+	params.seekable = obs_data_get_bool(settings, "seekable");
 
 	params.signature = QString::fromUtf8(params.input) + QLatin1Char('\n') +
 			   QString::fromUtf8(params.input_format) + QLatin1Char('\n') +
@@ -188,8 +230,15 @@ static ReceiverParams read_receiver_params(obs_data_t *settings)
 			   QString::number(params.buffering_mb) + QLatin1Char('\n') +
 			   QString::number(params.reconnect_delay_sec) + QLatin1Char('\n') +
 			   QString::number((int)params.restart_on_activate) + QLatin1Char('\n') +
-			   QString::number((int)params.hw_decode);
+			   QString::number((int)params.hw_decode) + QLatin1Char('\n') +
+			   QString::number((int)params.clear_on_media_end) + QLatin1Char('\n') +
+			   QString::number((int)params.close_when_inactive) + QLatin1Char('\n') +
+			   QString::number(params.color_range) + QLatin1Char('\n') +
+			   QString::number((int)params.linear_alpha) + QLatin1Char('\n') +
+			   QString::number((int)params.seekable);
 	params.valid = true;
+	blog(LOG_INFO, "[PlayLink] Effective settings: latency=%d ms, buffering=%d MB.",
+	     config.latency, params.buffering_mb);
 	return params;
 }
 
@@ -208,8 +257,11 @@ static obs_source_t *create_internal_receiver(const ReceiverParams &params)
 	obs_data_set_bool(child_settings, "is_local_file", false);
 	obs_data_set_bool(child_settings, "restart_on_activate", params.restart_on_activate);
 	obs_data_set_bool(child_settings, "hw_decode", params.hw_decode);
-	obs_data_set_bool(child_settings, "clear_on_media_end", false);
-	obs_data_set_bool(child_settings, "close_when_inactive", false);
+	obs_data_set_bool(child_settings, "clear_on_media_end", params.clear_on_media_end);
+	obs_data_set_bool(child_settings, "close_when_inactive", params.close_when_inactive);
+	obs_data_set_int(child_settings, "color_range", params.color_range);
+	obs_data_set_bool(child_settings, "linear_alpha", params.linear_alpha);
+	obs_data_set_bool(child_settings, "seekable", params.seekable);
 	obs_data_set_int(child_settings, "speed_percent", 100);
 	obs_data_set_int(child_settings, "reconnect_delay_sec", params.reconnect_delay_sec);
 	obs_data_set_int(child_settings, "buffering_mb", params.buffering_mb);
