@@ -1,6 +1,7 @@
 #include <obs-module.h>
 #include <obs.h>
 #include <obs-frontend-api.h>
+#include <util/platform.h>
 
 #include <QByteArray>
 #include <QFile>
@@ -81,6 +82,13 @@ struct PlayLinkSource {
 	std::atomic<bool> diag_reset{true};
 	float seconds_waiting_for_audio = 0.0f; // touched only by the tick thread
 	bool warned_no_audio = false;           // touched only by the tick thread
+
+	// Hang diagnostics (trace only, remove once the freeze is understood).
+	std::atomic<uint64_t> audio_hb_last_ns{0};
+	std::atomic<int> audio_hb_count{0};
+	std::atomic<bool> first_render_logged{false};
+	float tick_hb_accum = 0.0f; // touched only by the tick thread
+	int tick_hb_count = 0;      // touched only by the tick thread
 };
 
 static PlayLinkConfig read_config()
@@ -317,6 +325,19 @@ static void playlink_receiver_audio(void *param, obs_source_t *, const struct au
 
 	obs_source_output_audio(context->source, &out);
 
+	{
+		const uint64_t now = os_gettime_ns();
+		const uint64_t last = context->audio_hb_last_ns.load();
+		if (now - last > 3000000000ULL && context->audio_hb_count.load() < 200) {
+			context->audio_hb_last_ns.store(now);
+			context->audio_hb_count.fetch_add(1);
+			blog(LOG_INFO,
+			     "[PlayLink][trace] audio callback alive: blocks=%llu, frames=%u",
+			     (unsigned long long)context->audio_blocks.load(),
+			     (unsigned)audio->frames);
+		}
+	}
+
 	if (context->audio_blocks.fetch_add(1) == 0) {
 		blog(LOG_INFO,
 		     "[PlayLink] Audio is arriving from the SRT stream (%u frames/block, %u Hz, %u channels).",
@@ -462,9 +483,14 @@ static void playlink_video_render(void *data, gs_effect_t *)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return;
+	const bool first = !context->first_render_logged.exchange(true);
+	if (first)
+		blog(LOG_INFO, "[PlayLink][trace] first video_render: begin");
 	std::lock_guard<std::mutex> guard(context->lock);
 	if (context->receiver)
 		obs_source_video_render(context->receiver);
+	if (first)
+		blog(LOG_INFO, "[PlayLink][trace] first video_render: done");
 }
 
 static void playlink_enum_active_sources(void *data, obs_source_enum_proc_t callback, void *param)
@@ -488,6 +514,19 @@ static void playlink_video_tick(void *data, float seconds)
 	auto *context = static_cast<PlayLinkSource *>(data);
 	if (!context)
 		return;
+
+	context->tick_hb_accum += seconds;
+	if (context->tick_hb_accum >= 3.0f && context->tick_hb_count < 200) {
+		context->tick_hb_accum = 0.0f;
+		++context->tick_hb_count;
+		uint32_t hb_width = 0;
+		{
+			std::lock_guard<std::mutex> guard(context->lock);
+			hb_width = context->receiver ? obs_source_get_width(context->receiver) : 0;
+		}
+		blog(LOG_INFO, "[PlayLink][trace] graphics tick alive: width=%u, audio_blocks=%llu",
+		     (unsigned)hb_width, (unsigned long long)context->audio_blocks.load());
+	}
 
 	if (context->diag_reset.exchange(false)) {
 		context->seconds_waiting_for_audio = 0.0f;
